@@ -5,7 +5,7 @@ import { useUser } from "../context/UserContext";
 
 const DISMISS_KEY = "profileReminderDismissed";
 
-export function isFirstNameMissing(
+function isFirstNameMissing(
   profile: { firstName: string | null } | null,
 ): boolean {
   if (!profile) return false;

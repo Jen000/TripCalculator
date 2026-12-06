@@ -1,22 +1,21 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   Alert, Button, Card, CardContent, CircularProgress,
   Divider, Stack, TextField, Typography,
 } from "@mui/material";
 import { getCurrentUser, updatePassword } from "aws-amplify/auth";
 import { useUser } from "../context/UserContext";
+import { errorMessage } from "../utils/errors";
 
 export default function Settings() {
   const { profile, loadingProfile, saveFirstName } = useUser();
 
   // First name
-  const [firstName, setFirstName] = useState("");
+  // null = untouched, so the field mirrors the profile until the user types.
+  const [firstNameDraft, setFirstName] = useState<string | null>(null);
+  const firstName = firstNameDraft ?? profile?.firstName ?? "";
   const [nameSaving, setNameSaving] = useState(false);
   const [nameMsg, setNameMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
-
-  useEffect(() => {
-    if (profile?.firstName) setFirstName(profile.firstName);
-  }, [profile?.firstName]);
 
   const handleSaveName = async () => {
     if (!firstName.trim()) {
@@ -28,8 +27,8 @@ export default function Settings() {
     try {
       await saveFirstName(firstName.trim());
       setNameMsg({ type: "success", text: "Name saved!" });
-    } catch (e: any) {
-      setNameMsg({ type: "error", text: e?.message ?? "Failed to save name." });
+    } catch (e) {
+      setNameMsg({ type: "error", text: errorMessage(e, "Failed to save name.") });
     } finally {
       setNameSaving(false);
     }
@@ -54,8 +53,8 @@ export default function Settings() {
       setCurrentPassword("");
       setNewPassword("");
       setPwMsg({ type: "success", text: "Password updated." });
-    } catch (e: any) {
-      setPwMsg({ type: "error", text: e?.message ?? "Failed to update password." });
+    } catch (e) {
+      setPwMsg({ type: "error", text: errorMessage(e, "Failed to update password.") });
     } finally {
       setPwSaving(false);
     }

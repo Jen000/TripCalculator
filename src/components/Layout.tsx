@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { AuthUser } from "aws-amplify/auth";
 import { useMemo, useState } from "react";
 import {
   AppBar,
@@ -39,7 +40,7 @@ import TuneOutlinedIcon from "@mui/icons-material/TuneOutlined";
 type Props = {
   children: ReactNode;
   onLogout: () => void;
-  user: any;
+  user: AuthUser;
   mode: "light" | "dark";
   onToggleMode: () => void;
 };

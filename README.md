@@ -14,10 +14,9 @@ A full-stack travel expense tracker built with React, AWS serverless architectur
 - **Dark/Light Themes** - Toggle between color modes
 
 ### Security
-- **AWS Cognito Authentication** - Enterprise-grade user management
-- **Pre-approved Accounts** - No self-registration (admin-controlled)
-- **Token-based Auth** - Secure session management
-- **Per-user Data Isolation** - Your data stays private
+- **AWS Cognito Authentication** - Invite-only accounts, no self-registration
+- **Token-based Auth** - API Gateway JWT authorizer on every route
+- **Per-trip Access Control** - Every trip endpoint verifies the caller owns the trip or was invited to it
 
 ### Backend Capabilities
 - **Serverless Architecture** - Scales automatically with demand
@@ -29,53 +28,70 @@ A full-stack travel expense tracker built with React, AWS serverless architectur
 
 | Layer | Technology |
 |-------|------------|
-| **Frontend** | React 18, Vite, TypeScript |
+| **Frontend** | React 19, Vite, TypeScript |
 | **UI Framework** | Material UI (MUI) |
 | **Authentication** | AWS Cognito |
-| **Backend** | AWS Lambda, API Gateway |
+| **Backend** | AWS Lambda (Node.js 26), API Gateway HTTP API |
 | **Database** | Amazon DynamoDB |
 | **Hosting** | AWS Amplify |
 | **CI/CD** | GitHub → Amplify Auto-Deploy |
 
 ## API Endpoints
 
+All routes require a Cognito ID token (`Authorization: Bearer <token>`).
+
 ### Trips
-- `GET /trips` - List all trips for authenticated user
-- `POST /trips` - Create a new trip
-- `DELETE /trips/{id}` - Delete a trip
+- `GET /trips` - Trips you own plus trips shared with you
+- `POST /trips` - Create a trip
+- `PUT /trips/{tripId}` - Rename a trip (owner only)
+- `DELETE /trips/{tripId}` - Delete a trip and everything in it (owner only)
+- `GET /trips/{tripId}/export` - Export the trip's expenses as CSV
+
+### Trip settings and members
+- `GET /trips/{tripId}/settings` - Categories, budgets, people, split rules, members
+- `PUT /trips/{tripId}/settings` - Update any of the above (except members)
+- `POST /trips/{tripId}/members` - Invite an existing user by email (owner only)
+- `DELETE /trips/{tripId}/members/{userId}` - Remove a member (owner), or leave the trip (yourself)
 
 ### Expenses
-- `GET /expenses?tripId={id}` - Get expenses for a trip
-- `POST /expenses` - Add a new expense
-- `GET /expenses/export?tripId={id}` - Export expenses as CSV
+- `GET /expenses?tripId={id}` - Every member's expenses for a trip
+- `POST /expenses` - Add an expense
+- `PUT /expenses/{expenseId}?tripId={id}` - Edit an expense
+- `DELETE /expenses/{expenseId}?tripId={id}` - Delete an expense
+
+### Payments (Settle Up)
+- `GET /trips/{tripId}/payments` - Recorded payments
+- `POST /trips/{tripId}/payments` - Record a payment
+- `DELETE /trips/{tripId}/payments/{paymentId}` - Delete a payment
+
+### Profile
+- `GET /users/me`, `PUT /users/me` - Your display name
 
 ## Project Structure
 
 ```
 TripCalculator/
 ├── src/
-│   ├── api/              # API service layer
-│   │   ├── trips.ts
-│   │   └── expenses.ts
-│   ├── components/       # Reusable UI components
-│   ├── context/          # React Context (TripContext)
-│   ├── pages/            # Application pages/routes
-│   │   ├── Login.tsx
-│   │   ├── Dashboard.tsx
-│   │   ├── Expenses.tsx
-│   │   └── Summary.tsx
-│   ├── aws-config.ts     # AWS Amplify configuration
-│   ├── theme.ts          # Material UI theme customization
-│   └── main.tsx          # Application entry point
-├── vite.config.ts        # Vite build configuration
-├── package.json
-└── README.md
+│   ├── api/              # API client and typed endpoint wrappers
+│   ├── components/       # Shared UI (layout, auth gate, dialogs, skeletons)
+│   ├── context/          # React Context providers (trips, settings, expenses, payments, user)
+│   ├── pages/            # Routes: Summary, ExpenseForm, AllExpenses, SettleUp, TripSettings, Settings
+│   ├── utils/            # Small shared helpers
+│   ├── trip-lambdas/     # Backend: Lambda handlers, deploy scripts, tests
+│   │   ├── shared/       # Modules bundled into every function (db, auth, access checks)
+│   │   ├── trips/ expenses/ payments/ users/
+│   │   └── test/
+│   ├── aws-config.ts     # Amplify (Cognito) configuration
+│   ├── theme.ts          # Material UI theme
+│   └── main.tsx          # Entry point
+├── vite.config.ts
+└── package.json
 ```
 
 ## Getting Started
 
 ### Prerequisites
-- Node.js 18.x or higher
+- Node.js 22 or higher (for local development)
 - npm or yarn
 - AWS account with Cognito, Lambda, API Gateway, and DynamoDB configured
 
@@ -154,39 +170,51 @@ Open [http://localhost:5173](http://localhost:5173) in your browser.
 
 ### API Gateway
 
-1. **Create REST API**
-2. **Enable CORS** for all routes:
-   - **Allowed Origins:**
-     - `http://localhost:5173`
-     - `https://www.tripexpenses.click`
-   - **Allowed Headers:**
-     - `Authorization`
-     - `Content-Type`
-   - **Allowed Methods:**
-     - `GET`, `POST`, `DELETE`, `OPTIONS`
-
-3. **Create Routes** (see API Endpoints section)
-4. **Attach Lambda Functions** to each route
-5. **Deploy API** to a stage
+1. **Create an HTTP API** with a **JWT authorizer** pointing at the Cognito user pool
+2. **Enable CORS** for `http://localhost:5173` and your production origin, allowing the
+   `Authorization` and `Content-Type` headers and `GET`, `POST`, `PUT`, `DELETE`, `OPTIONS`
+3. **Create Routes** (see API Endpoints section) and attach the matching Lambda to each
 
 ### DynamoDB Tables
 
-#### Trips Table
-- **Partition Key:** `userSub` (String)
-- **Sort Key:** `tripId` (String)
-- **Attributes:** `tripName`, `startDate`, `endDate`, `createdAt`
-
-#### Expenses Table
-- **Partition Key:** `userSub` (String)
-- **Sort Key:** `expenseId` (String)
-- **Attributes:** `tripId`, `description`, `amount`, `category`, `date`, `createdAt`
+| Table | Partition key | Sort key | Indexes |
+|-------|---------------|----------|---------|
+| Trips | `userSub` (owner) | `tripId` | – |
+| Expenses | `userSub` (who recorded it) | `expenseId` | `tripId-index` (PK `tripId`, project ALL), `gsiUserTrip` (PK `userSub`, SK `tripId`) |
+| TripSettings | `tripId` | – | – |
+| TripMemberships | `userSub` (member) | `tripId` | – |
+| Payments | `paymentId` | – | `tripId-index` (PK `tripId`) |
+| Users | `userSub` | – | – |
 
 ### AWS Lambda
 
-Create Lambda functions for each API endpoint with:
-- **Runtime:** Node.js 18.x or Python 3.x
-- **Permissions:** DynamoDB read/write access
-- **Environment Variables:** Table names, region
+The handlers live in `src/trip-lambdas/` and run on **Node.js 26** (`nodejs26.x`), using the
+AWS SDK v3 that ships with the runtime. Function names and handler files are listed in
+`src/trip-lambdas/functions.sh`.
+
+```bash
+cd src/trip-lambdas
+
+# 1. Runtime + environment variables (safe to re-run; --dry-run to preview)
+./configure-lambdas.sh
+
+# 2. Upload the code
+./deploy.sh                 # all functions
+./deploy.sh get-trip        # or just some
+```
+
+Every trip endpoint checks the caller's access against the Trips and TripSettings tables,
+so each function needs:
+
+- **Environment:** `TRIPS_TABLE` and `TRIP_SETTINGS_TABLE` (plus the table it serves:
+  `EXPENSES_TABLE`, `PAYMENTS_TABLE`, `USERS_TABLE`; `TRIP_MEMBERSHIPS_TABLE` and
+  `COGNITO_USER_POOL_ID` for the member functions). `configure-lambdas.sh` copies the shared
+  table names to every function.
+- **IAM:** `dynamodb:GetItem` on Trips and TripSettings, and `dynamodb:Query` on the
+  `tripId-index` of the tables it reads. `./configure-lambdas.sh --grant-iam` attaches an
+  inline policy for this to each function's role.
+
+Run the handler tests with `npm run test:lambdas` from the repo root.
 
 ## Deployment
 
@@ -235,10 +263,10 @@ npm run dev
 ```
 
 ### Backend Testing
-1. Use API Gateway test console
-2. Test each endpoint with sample payloads
-3. Verify DynamoDB entries
-4. Check Lambda CloudWatch logs
+```bash
+npm run test:lambdas   # unit tests for the Lambda handlers (mocked DynamoDB/Cognito)
+```
+For live checks, call the API with a real ID token and watch the function's CloudWatch logs.
 
 ### Example Test Requests
 
@@ -247,7 +275,7 @@ npm run dev
 curl -X POST https://your-api.execute-api.region.amazonaws.com/trips \
   -H "Authorization: Bearer YOUR_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"tripName": "Paris 2024", "startDate": "2024-06-01", "endDate": "2024-06-10"}'
+  -d '{"name": "Paris 2026"}'
 ```
 
 ## Troubleshooting
@@ -275,7 +303,8 @@ From the Summary page:
 2. Download generated file
 3. Filename includes trip name for easy organization
 
-CSV includes: Date, Description, Category, Amount
+CSV includes: date, description, who paid, category, cost, created-at timestamp and expense ID,
+for every member of the trip.
 
 ## Contributing
 

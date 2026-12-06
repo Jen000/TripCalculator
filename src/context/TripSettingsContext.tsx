@@ -1,18 +1,19 @@
 import type { ReactNode } from "react";
-import { createContext, useCallback, useContext, useState } from "react";
+import { createContext, useCallback, useContext, useMemo, useState } from "react";
 import { getTripSettings, updateTripSettings, type TripSettings } from "../api/tripSettings";
+import { DEFAULT_CATEGORIES } from "../utils/tripDefaults";
 
-export const DEFAULT_CATEGORIES = [
-  "Lodging", "Gas", "Food", "Coffee", "Groceries", "Activities",
-  "Park Fees", "Transit / Parking", "Shopping", "Flights", "Rental Car", "Misc",
-];
+type SettingsPatch = Partial<
+  Pick<TripSettings, "categories" | "totalBudgetCents" | "categoryBudgets" | "people" | "splitRules">
+>;
 
 type SettingsMap = Record<string, TripSettings>;
 
 type TripSettingsContextValue = {
   getSettings: (tripId: string) => TripSettings | null;
   loadSettings: (tripId: string) => Promise<void>;
-  saveSettings: (tripId: string, patch: Partial<Pick<TripSettings, "categories" | "totalBudgetCents" | "categoryBudgets" | "people" | "splitRules">>) => Promise<void>;
+  /** Saves optimistically; on failure the previous values are restored and the error is rethrown. */
+  saveSettings: (tripId: string, patch: SettingsPatch) => Promise<void>;
   loadingSettings: boolean;
 };
 
@@ -72,39 +73,40 @@ export function TripSettingsProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const saveSettings = useCallback(
-    async (
-      tripId: string,
-      patch: Partial<Pick<TripSettings, "categories" | "totalBudgetCents" | "categoryBudgets" | "people" | "splitRules">>
-    ) => {
+  const saveSettings = useCallback(async (tripId: string, patch: SettingsPatch) => {
+    // Optimistic update, remembering what each patched field held before.
+    let previous: SettingsPatch = {};
+    setSettingsMap((prev) => {
+      const existing = prev[tripId] ?? makeFallback(tripId);
+      previous = Object.fromEntries(
+        Object.keys(patch).map((k) => [k, existing[k as keyof SettingsPatch]])
+      ) as SettingsPatch;
+      const next = { ...prev, [tripId]: { ...existing, ...patch } };
+      saveCache(next);
+      return next;
+    });
+
+    try {
+      await updateTripSettings(tripId, patch);
+    } catch (err) {
+      // Roll back so the UI never shows settings the server doesn't have.
       setSettingsMap((prev) => {
-        const existing = prev[tripId] ?? makeFallback(tripId);
-        const next = { ...prev, [tripId]: { ...existing, ...patch } };
+        const existing = prev[tripId];
+        if (!existing) return prev;
+        const next = { ...prev, [tripId]: { ...existing, ...previous } };
         saveCache(next);
         return next;
       });
-      try {
-        const updated = await updateTripSettings(tripId, patch);
-        // Merge rather than replace so fields not included in the patch (e.g. members, people)
-        // are never lost if the backend response omits them.
-        setSettingsMap((prev) => {
-          const existing = prev[tripId] ?? makeFallback(tripId);
-          const next = { ...prev, [tripId]: { ...existing, ...updated } };
-          saveCache(next);
-          return next;
-        });
-      } catch {
-        // Backend not wired yet — local save is enough
-      }
-    },
-    []
+      throw err;
+    }
+  }, []);
+
+  const value = useMemo(
+    () => ({ getSettings, loadSettings, saveSettings, loadingSettings }),
+    [getSettings, loadSettings, saveSettings, loadingSettings]
   );
 
-  return (
-    <TripSettingsContext.Provider value={{ getSettings, loadSettings, saveSettings, loadingSettings }}>
-      {children}
-    </TripSettingsContext.Provider>
-  );
+  return <TripSettingsContext.Provider value={value}>{children}</TripSettingsContext.Provider>;
 }
 
 export function useTripSettings() {

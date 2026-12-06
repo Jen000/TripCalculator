@@ -19,6 +19,7 @@ import { inviteTripMember, removeTripMember, renameTripApi } from "../api/tripSe
 import SplitRulesCard from "../components/SplitRulesCard";
 import { deleteTrip } from "../api/trips";
 import { track } from "../analytics";
+import { errorMessage } from "../utils/errors";
 
 export default function TripSettingsPage() {
   const theme = useTheme();
@@ -29,7 +30,18 @@ export default function TripSettingsPage() {
   const trip = useMemo(() => trips.find((t) => t.tripId === activeTripId), [trips, activeTripId]);
   const settings = activeTripId ? getSettings(activeTripId) : null;
 
-  useEffect(() => { if (activeTripId) loadSettings(activeTripId); }, [activeTripId]);
+  useEffect(() => { if (activeTripId) loadSettings(activeTripId); }, [activeTripId, loadSettings]);
+
+  // The API reports the caller's role; the trip row also carries its owner's
+  // sub. Until either is known, don't hide anything (the API enforces it).
+  const isOwner = settings?.role
+    ? settings.role === "owner"
+    : !trip?.userSub || !profile?.userSub || trip.userSub === profile.userSub;
+  const myUserSub = profile?.userSub;
+  const ownedTrips = useMemo(
+    () => trips.filter((t) => !t.userSub || !myUserSub || t.userSub === myUserSub),
+    [trips, myUserSub]
+  );
 
   // ── Rename ──────────────────────────────────────────────────────────────────
   const [renamingTrip, setRenamingTrip] = useState(false);
@@ -46,8 +58,8 @@ export default function TripSettingsPage() {
       await refreshTrips();
       setRenamingTrip(false);
       setRenameMsg({ type: "success", text: "Trip renamed." });
-    } catch (e: any) {
-      setRenameMsg({ type: "error", text: e?.message ?? "Failed to rename." });
+    } catch (e) {
+      setRenameMsg({ type: "error", text: errorMessage(e, "Failed to rename.") });
     } finally { setRenameLoading(false); }
   };
 
@@ -71,6 +83,8 @@ export default function TripSettingsPage() {
   // Reset initialized flag when trip changes
   useEffect(() => {
     setPeopleInitialized(false);
+    // Status messages belong to the trip they were raised for.
+    setRenameMsg(null); setPeopleMsg(null); setCatMsg(null); setBudgetMsg(null); setInviteMsg(null);
   }, [activeTripId]);
 
   const savePeopleList = async (updated: string[]) => {
@@ -80,8 +94,8 @@ export default function TripSettingsPage() {
       await saveSettings(activeTripId, { people: updated });
       setPeople(updated);
       setPeopleMsg({ type: "success", text: "Saved!" });
-    } catch (e: any) {
-      setPeopleMsg({ type: "error", text: e?.message ?? "Failed to save." });
+    } catch (e) {
+      setPeopleMsg({ type: "error", text: errorMessage(e, "Failed to save.") });
     } finally { setPeopleSaving(false); }
   };
 
@@ -126,8 +140,8 @@ export default function TripSettingsPage() {
       await saveSettings(activeTripId, { categories: updated });
       setCategories(updated);
       setCatMsg({ type: "success", text: "Saved!" });
-    } catch (e: any) {
-      setCatMsg({ type: "error", text: e?.message ?? "Failed to save." });
+    } catch (e) {
+      setCatMsg({ type: "error", text: errorMessage(e, "Failed to save.") });
     } finally { setCatSaving(false); }
   };
 
@@ -178,6 +192,13 @@ export default function TripSettingsPage() {
       if (total !== null && (!Number.isFinite(total) || total < 0)) {
         setBudgetMsg({ type: "error", text: "Invalid total budget." }); return;
       }
+      const invalid = catBudgets.find((cb) => {
+        const n = Number(cb.input);
+        return cb.input.trim() === "" || !Number.isFinite(n) || n < 0;
+      });
+      if (invalid) {
+        setBudgetMsg({ type: "error", text: `Enter a valid limit for ${invalid.category}, or remove it.` }); return;
+      }
       const categoryBudgets = catBudgets.map((cb) => ({
         category: cb.category,
         limitCents: Math.round(Number(cb.input) * 100),
@@ -187,8 +208,8 @@ export default function TripSettingsPage() {
         categoryBudgets,
       });
       setBudgetMsg({ type: "success", text: "Budget saved." });
-    } catch (e: any) {
-      setBudgetMsg({ type: "error", text: e?.message ?? "Failed to save." });
+    } catch (e) {
+      setBudgetMsg({ type: "error", text: errorMessage(e, "Failed to save.") });
     } finally { setBudgetSaving(false); }
   };
 
@@ -208,24 +229,35 @@ export default function TripSettingsPage() {
       const member = await inviteTripMember(activeTripId, email);
       track("member_invited", { tripId: activeTripId });
       setInviteEmail("");
-      setInviteMsg({ type: "success", text: "Invite sent!" });
+      setInviteMsg({ type: "success", text: "Member added! The trip now appears in their account." });
       await loadSettings(activeTripId);
       // Use the invited user's firstName if available, fall back to email prefix
       const displayName = member.firstName ?? email.split("@")[0];
       if (!people.map((p) => p.toLowerCase()).includes(displayName.toLowerCase())) {
         await savePeopleList([...people, displayName]);
       }
-    } catch (e: any) {
-      setInviteMsg({ type: "error", text: e?.message ?? "Failed to send invite." });
+    } catch (e) {
+      setInviteMsg({ type: "error", text: errorMessage(e, "Failed to send invite.") });
     } finally { setInviteLoading(false); }
   };
 
   const handleRemoveMember = async (userId: string) => {
     if (!activeTripId) return;
     setRemovingMember(userId);
-    try { await removeTripMember(activeTripId, userId); track("member_removed", { tripId: activeTripId }); await loadSettings(activeTripId); }
-    catch { /* silently fail */ }
-    finally { setRemovingMember(null); }
+    setInviteMsg(null);
+    try {
+      await removeTripMember(activeTripId, userId);
+      track("member_removed", { tripId: activeTripId });
+      if (userId === profile?.userSub) {
+        // Left the trip: it's no longer ours to show.
+        removeTripLocal(activeTripId);
+        await refreshTrips();
+      } else {
+        await loadSettings(activeTripId);
+      }
+    } catch (e) {
+      setInviteMsg({ type: "error", text: errorMessage(e, "Failed to remove member.") });
+    } finally { setRemovingMember(null); }
   };
 
   // ── Create Trip ──────────────────────────────────────────────────────────────
@@ -240,8 +272,8 @@ export default function TripSettingsPage() {
       await addTrip(newTripName.trim());
       setNewTripName("");
       setCreateMsg({ type: "success", text: "Trip created!" });
-    } catch (e: any) {
-      setCreateMsg({ type: "error", text: e?.message ?? "Failed to create trip." });
+    } catch (e) {
+      setCreateMsg({ type: "error", text: errorMessage(e, "Failed to create trip.") });
     } finally { setCreateLoading(false); }
   };
 
@@ -263,8 +295,8 @@ export default function TripSettingsPage() {
       removeTripLocal(deleteTripId);
       setDeleteTripId(""); setDeleteMsg({ type: "success", text: "Trip deleted." });
       setDeleteDialogOpen(false);
-    } catch (e: any) {
-      setDeleteMsg({ type: "error", text: e?.message ?? "Failed to delete trip." });
+    } catch (e) {
+      setDeleteMsg({ type: "error", text: errorMessage(e, "Failed to delete trip.") });
     } finally { setTripDeleting(false); }
   };
 
@@ -313,7 +345,7 @@ export default function TripSettingsPage() {
                 <Stack direction="row" spacing={1} alignItems="center">
                   <TextField value={tripNameInput} onChange={(e) => setTripNameInput(e.target.value)}
                     disabled={!renamingTrip || renameLoading} fullWidth size="small" />
-                  {!renamingTrip ? (
+                  {!isOwner ? null : !renamingTrip ? (
                     <Button startIcon={<EditOutlinedIcon />} onClick={() => setRenamingTrip(true)} variant="outlined" size="small">
                       Rename
                     </Button>
@@ -381,7 +413,9 @@ export default function TripSettingsPage() {
               <CardContent>
                 <Typography variant="h6" fontWeight={800}>Trip Members</Typography>
                 <Typography variant="body2" sx={{ opacity: 0.7, mt: 0.5 }}>
-                  Invite someone by email to share this trip.
+                  {isOwner
+                    ? "Invite someone by email to share this trip."
+                    : "People this trip is shared with. Only the trip owner can invite or remove others."}
                 </Typography>
                 <Divider sx={{ my: 1.5 }} />
                 {inviteMsg && <Alert severity={inviteMsg.type} sx={{ mb: 1.5 }}>{inviteMsg.text}</Alert>}
@@ -396,8 +430,8 @@ export default function TripSettingsPage() {
                           <Typography variant="body2" fontWeight={700}>{m.email}</Typography>
                           <Typography variant="caption" sx={{ opacity: 0.6, textTransform: "capitalize" }}>{m.role}</Typography>
                         </Stack>
-                        {m.role !== "owner" && (
-                          <Tooltip title="Remove member">
+                        {m.role !== "owner" && (isOwner || m.userId === profile?.userSub) && (
+                          <Tooltip title={m.userId === profile?.userSub ? "Leave trip" : "Remove member"}>
                             <IconButton size="small" color="error" onClick={() => handleRemoveMember(m.userId)}
                               disabled={removingMember === m.userId}>
                               {removingMember === m.userId ? <CircularProgress size={16} /> : <DeleteOutlineIcon fontSize="small" />}
@@ -408,6 +442,7 @@ export default function TripSettingsPage() {
                     ))}
                   </Stack>
                 )}
+                {isOwner && (
                 <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
                   <TextField label="Email address" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)}
                     onKeyDown={(e) => { if (e.key === "Enter") handleInvite(); }}
@@ -418,6 +453,7 @@ export default function TripSettingsPage() {
                     Invite
                   </Button>
                 </Stack>
+                )}
               </CardContent>
             </Card>
 
@@ -498,11 +534,13 @@ export default function TripSettingsPage() {
                     value={totalInput}
                     onChange={(e) => setTotalInput(e.target.value)}
                     type="number"
-                    inputProps={{ min: 0, step: "1" }}
                     size="small"
                     fullWidth
                     placeholder="e.g. 2000"
-                    InputProps={{ startAdornment: <Typography sx={{ mr: 0.5, opacity: 0.6 }}>$</Typography> }}
+                    slotProps={{
+                      htmlInput: { min: 0, step: "1" },
+                      input: { startAdornment: <Typography sx={{ mr: 0.5, opacity: 0.6 }}>$</Typography> },
+                    }}
                   />
                   {catBudgets.length > 0 && (
                     <>
@@ -517,7 +555,7 @@ export default function TripSettingsPage() {
                               prev.map((x) => x.category === cb.category ? { ...x, input: e.target.value } : x)
                             )}
                             type="number"
-                            inputProps={{ min: 0, step: "1" }}
+                            slotProps={{ htmlInput: { min: 0, step: "1" } }}
                             size="small"
                             fullWidth
                             placeholder="$"
@@ -584,7 +622,8 @@ export default function TripSettingsPage() {
 
                 <Typography variant="body2" fontWeight={700} color="error" sx={{ mb: 1 }}>Delete a Trip</Typography>
                 <Typography variant="body2" sx={{ opacity: 0.7, mb: 1.5 }}>
-                  Permanently deletes the trip and all its expenses.
+                  Permanently deletes the trip and all its expenses, for everyone it's shared with.
+                  Only trips you own can be deleted.
                 </Typography>
                 {deleteMsg && <Alert severity={deleteMsg.type} sx={{ mb: 1.5 }}>{deleteMsg.text}</Alert>}
                 <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
@@ -598,7 +637,7 @@ export default function TripSettingsPage() {
                     size="small"
                   >
                     <MenuItem value=""><em>Select a trip…</em></MenuItem>
-                    {trips.map((t) => <MenuItem key={t.tripId} value={t.tripId}>{t.name}</MenuItem>)}
+                    {ownedTrips.map((t) => <MenuItem key={t.tripId} value={t.tripId}>{t.name}</MenuItem>)}
                   </TextField>
                   <Button
                     color="error"

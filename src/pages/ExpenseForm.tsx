@@ -4,7 +4,10 @@ import {
   MenuItem, Stack, TextField, Typography,
 } from "@mui/material";
 import { useTrip } from "../context/TripContext";
-import { useTripSettings, DEFAULT_CATEGORIES } from "../context/TripSettingsContext";
+import { useTripSettings } from "../context/TripSettingsContext";
+import { DEFAULT_CATEGORIES } from "../utils/tripDefaults";
+import { resolveTripPeople } from "../utils/people";
+import { errorMessage } from "../utils/errors";
 import { useExpenses } from "../context/ExpensesContext";
 import { postExpense } from "../api/expenses";
 import { track } from "../analytics";
@@ -21,33 +24,11 @@ export default function ExpenseForm() {
 
   useEffect(() => {
     if (activeTripId) loadSettings(activeTripId);
-  }, [activeTripId]);
+  }, [activeTripId, loadSettings]);
 
   const settings = activeTripId ? getSettings(activeTripId) : null;
   const categories = settings?.categories?.length ? settings.categories : DEFAULT_CATEGORIES;
-  const people = useMemo(() => {
-    const explicit = settings?.people ?? [];
-    const members = settings?.members ?? [];
-
-    // Only remap a stored entry when we have a confirmed firstName for that
-    // member. Falling back to the email prefix here would corrupt a correctly-
-    // stored "Sam" → looked up as "sam" → returned "sam" when firstName is null.
-    const memberNameMap = new Map(
-      members
-        .filter((m) => m.email && m.firstName)
-        .map((m) => [m.email.split("@")[0].toLowerCase(), m.firstName as string])
-    );
-
-    // Resolve each explicit entry to its canonical name, then append any
-    // member names not already represented.
-    const resolved = explicit.map((name) => memberNameMap.get(name.toLowerCase()) ?? name);
-    const lower = new Set(resolved.map((p) => p.toLowerCase()));
-    const extra = members
-      .map((m) => m.firstName ?? m.email.split("@")[0])
-      .filter((n) => !lower.has(n.toLowerCase()));
-
-    return [...resolved, ...extra];
-  }, [settings?.people, settings?.members]);
+  const people = resolveTripPeople(settings);
 
   const [date, setDate] = useState("");
   const [description, setDescription] = useState("");
@@ -57,17 +38,13 @@ export default function ExpenseForm() {
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
-  useEffect(() => {
-    if (categories.length > 0 && !categories.includes(category)) {
-      setCategory(categories[0]);
-    }
-  }, [categories.join(",")]);
-
-  useEffect(() => {
-    if (people.length > 0 && whoPaid && !people.includes(whoPaid)) {
-      setWhoPaid("");
-    }
-  }, [people.join(",")]);
+  // Drop selections that no longer exist once the trip's lists (re)load.
+  if (categories.length > 0 && !categories.includes(category)) {
+    setCategory(categories[0]);
+  }
+  if (people.length > 0 && whoPaid && !people.includes(whoPaid)) {
+    setWhoPaid("");
+  }
 
   const canSubmit = !!activeTripId && date && description.trim() && whoPaid && category && cost;
 
@@ -92,8 +69,8 @@ export default function ExpenseForm() {
       track("expense_added", { tripId: activeTripId, category, costCents: Math.round(costNumber * 100) });
       setDate(""); setDescription(""); setWhoPaid(""); setCategory(categories[0]); setCost("");
       setMsg({ type: "success", text: "Expense added!" });
-    } catch (e: any) {
-      setMsg({ type: "error", text: e?.message || "Failed to add expense." });
+    } catch (e) {
+      setMsg({ type: "error", text: errorMessage(e, "Failed to add expense.") });
     } finally {
       setSaving(false);
     }

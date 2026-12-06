@@ -21,6 +21,8 @@ import { useUser } from "../context/UserContext";
 import { type Expense } from "../api/expenses";
 import { recordPayment, deletePayment, type Payment } from "../api/tripSettings";
 import { track } from "../analytics";
+import { resolveTripPeople } from "../utils/people";
+import { errorMessage } from "../utils/errors";
 
 function formatMoney(cents: number) {
   return (cents / 100).toLocaleString(undefined, { style: "currency", currency: "USD" });
@@ -138,10 +140,12 @@ export default function SettleUpPage() {
     [trips, activeTripId]
   );
 
-  const expenses: Expense[] = (activeTripId && cacheGetExpenses(activeTripId)) || [];
-  const payments: Payment[] = (activeTripId && cacheGetPayments(activeTripId)) || [];
-  const hasCachedExpenses = activeTripId ? cacheGetExpenses(activeTripId) !== null : false;
-  const hasCachedPayments = activeTripId ? cacheGetPayments(activeTripId) !== null : false;
+  const cachedExpenses = activeTripId ? cacheGetExpenses(activeTripId) : null;
+  const cachedPayments = activeTripId ? cacheGetPayments(activeTripId) : null;
+  const expenses: Expense[] = useMemo(() => cachedExpenses ?? [], [cachedExpenses]);
+  const payments: Payment[] = useMemo(() => cachedPayments ?? [], [cachedPayments]);
+  const hasCachedExpenses = cachedExpenses !== null;
+  const hasCachedPayments = cachedPayments !== null;
   const loading =
     !!activeTripId &&
     ((!hasCachedExpenses && expensesLoading(activeTripId)) ||
@@ -159,39 +163,22 @@ export default function SettleUpPage() {
 
   useEffect(() => {
     if (activeTripId) loadSettings(activeTripId);
-  }, [activeTripId]);
+  }, [activeTripId, loadSettings]);
 
   useEffect(() => {
     if (loadingTrips || !activeTripId) return;
-    setError("");
     Promise.all([
       loadExpenses(activeTripId),
       loadPayments(activeTripId),
-    ]).catch((e: any) => setError(e?.message ?? "Failed to load data"));
-  }, [activeTripId, loadingTrips]);
+    ]).then(
+      () => setError(""),
+      (e) => setError(errorMessage(e, "Failed to load data"))
+    );
+  }, [activeTripId, loadingTrips, loadExpenses, loadPayments]);
 
   const settings = activeTripId ? getSettings(activeTripId) : null;
 
-  const allPeople = useMemo(() => {
-    const explicit = settings?.people ?? [];
-    const members = settings?.members ?? [];
-
-    // Only remap a stored entry when firstName is confirmed — falling back to
-    // the email prefix corrupts correctly-stored "Sam" to "sam" when null.
-    const memberNameMap = new Map(
-      members
-        .filter((m) => m.email && m.firstName)
-        .map((m) => [m.email.split("@")[0].toLowerCase(), m.firstName as string])
-    );
-
-    const resolved = explicit.map((name) => memberNameMap.get(name.toLowerCase()) ?? name);
-    const lower = new Set(resolved.map((p) => p.toLowerCase()));
-    const extra = members
-      .map((m) => m.firstName ?? m.email.split("@")[0])
-      .filter((n) => !lower.has(n.toLowerCase()));
-
-    return [...resolved, ...extra];
-  }, [settings?.people, settings?.members]);
+  const allPeople = useMemo(() => resolveTripPeople(settings), [settings]);
 
   const { perPerson, transfers, totalCents } = useMemo(
     () => computeSettleUp(expenses, payments, settings?.splitRules, allPeople),
@@ -223,25 +210,22 @@ export default function SettleUpPage() {
       addPaymentLocal(result.payment);
       track("payment_recorded", { tripId: activeTripId, amountCents: Math.round(amount * 100) });
       setDialogOpen(false);
-    } catch {
-      const local: Payment = {
-        paymentId: `local-${Date.now()}`, tripId: activeTripId,
-        fromUser: dialogFrom, toUser: dialogTo,
-        amountCents: Math.round(amount * 100),
-        note: dialogNote.trim() || undefined,
-        createdAt: new Date().toISOString(),
-      };
-      addPaymentLocal(local);
-      setDialogOpen(false);
+    } catch (e) {
+      // Keep the dialog open: the payment was NOT saved.
+      setDialogError(errorMessage(e, "Failed to record payment. Please try again."));
     } finally { setDialogSaving(false); }
   };
 
   const handleDeletePayment = async (paymentId: string) => {
     if (!activeTripId) return;
     setDeletingPaymentId(paymentId);
-    try { await deletePayment(activeTripId, paymentId); } catch { /* local fallback */ }
-    finally {
+    setError("");
+    try {
+      await deletePayment(activeTripId, paymentId);
       removePaymentLocal(activeTripId, paymentId);
+    } catch (e) {
+      setError(errorMessage(e, "Failed to delete payment."));
+    } finally {
       setDeletingPaymentId(null);
     }
   };

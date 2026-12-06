@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createTrip, getTrips, type Trip } from "../api/trips";
 import { track } from "../analytics";
 
@@ -45,119 +45,96 @@ function saveTripsCache(trips: Trip[]) {
   }
 }
 
+// Keep the selection if it still exists, otherwise fall back to the first trip.
+function pickActiveTrip(list: Trip[], current: string | null): string | null {
+  if (current && list.some((t) => t.tripId === current)) return current;
+  return list[0]?.tripId ?? null;
+}
+
+function persistActiveTrip(id: string | null) {
+  if (id) localStorage.setItem(STORAGE_KEY, id);
+  else localStorage.removeItem(STORAGE_KEY);
+}
+
 export function TripProvider({ children }: { children: ReactNode }) {
-  const initialCache = loadTripsCache();
+  // Read once on mount, not on every render.
+  const [initialCache] = useState(loadTripsCache);
+  const [cacheIsFresh] = useState(
+    () => !!initialCache && Date.now() - initialCache.fetchedAt < TRIPS_CACHE_TTL_MS
+  );
+
   const [trips, setTrips] = useState<Trip[]>(initialCache?.trips ?? []);
-  const [activeTripIdState, setActiveTripIdState] = useState<string | null>(() => {
-    return localStorage.getItem(STORAGE_KEY) || null;
+  const [activeTripId, setActiveTripIdState] = useState<string | null>(() => {
+    const saved = localStorage.getItem(STORAGE_KEY) || null;
+    // With a cached list we can validate the saved selection immediately.
+    return initialCache ? pickActiveTrip(initialCache.trips, saved) : saved;
   });
   // Only show the boot loading state if we don't have any cached trips to render.
   const [loadingTrips, setLoadingTrips] = useState(!initialCache);
+  const hasLoadedOnce = useRef(!!initialCache);
 
-  const setActiveTripId = (id: string | null) => {
-    setActiveTripIdState(id);
-    if (id) localStorage.setItem(STORAGE_KEY, id);
-    else localStorage.removeItem(STORAGE_KEY);
-  };
+  useEffect(() => { persistActiveTrip(activeTripId); }, [activeTripId]);
 
-  const refreshTrips = async () => {
-    // If we have nothing rendered yet (no cache), show the spinner. Otherwise
-    // revalidate quietly in the background — the cached list stays on screen.
-    const hasRendered = trips.length > 0;
-    if (!hasRendered) setLoadingTrips(true);
+  const setActiveTripId = useCallback((id: string | null) => setActiveTripIdState(id), []);
+
+  const refreshTrips = useCallback(async () => {
+    // With nothing rendered yet, show the loading state. Otherwise revalidate
+    // quietly in the background — the current list stays on screen.
+    if (!hasLoadedOnce.current) setLoadingTrips(true);
     try {
       const data = await getTrips();
       const list = data.trips ?? [];
+      hasLoadedOnce.current = true;
       setTrips(list);
       saveTripsCache(list);
-
-      // Keep current selection if it still exists; otherwise fall back to saved; otherwise first; otherwise null.
-      const saved = localStorage.getItem(STORAGE_KEY) || null;
-
-      setActiveTripIdState((current) => {
-        const currentValid = current && list.some((t) => t.tripId === current);
-        if (currentValid) return current;
-
-        const savedValid = saved && list.some((t) => t.tripId === saved);
-        const next = savedValid ? saved : list[0]?.tripId ?? null;
-
-        // keep localStorage in sync
-        if (next) localStorage.setItem(STORAGE_KEY, next);
-        else localStorage.removeItem(STORAGE_KEY);
-
-        return next;
-      });
+      setActiveTripIdState((current) => pickActiveTrip(list, current));
     } catch (err) {
       // Don't wipe currently-rendered trips on a transient network/server error.
-      // An invited member with no cache will see 0 trips until the server recovers,
-      // but existing cached data stays visible rather than disappearing.
       console.error("Failed to load trips:", err);
     } finally {
       setLoadingTrips(false);
     }
-  };
+  }, []);
 
-  const addTrip = async (name: string) => {
+  const addTrip = useCallback(async (name: string) => {
     const data = await createTrip(name);
     const newTrip = data.trip;
     track("trip_created", { tripId: newTrip.tripId });
 
-    // Optimistic update so UI feels instant
+    // Show and select it immediately, then reconcile with the server.
     setTrips((prev) => [newTrip, ...prev]);
-
-    // Set as active immediately
-    setActiveTripId(newTrip.tripId);
-
-    // Refresh from server to ensure consistency (and to pull any server fields)
+    setActiveTripIdState(newTrip.tripId);
     await refreshTrips();
 
     return newTrip;
-  };
+  }, [refreshTrips]);
 
-  const removeTripLocal = (tripId: string) => {
-    setTrips((prev) => prev.filter((t) => t.tripId !== tripId));
-
-    // If removing the active trip, clear it and localStorage.
-    setActiveTripIdState((current) => {
-      if (current !== tripId) return current;
-      localStorage.removeItem(STORAGE_KEY);
-      return null;
+  const removeTripLocal = useCallback((tripId: string) => {
+    setTrips((prev) => {
+      const next = prev.filter((t) => t.tripId !== tripId);
+      saveTripsCache(next);
+      return next;
     });
-  };
+    setActiveTripIdState((current) => (current === tripId ? null : current));
+  }, []);
 
   useEffect(() => {
     // Skip the network call entirely if the cached trips list is still fresh.
-    const fresh = initialCache && Date.now() - initialCache.fetchedAt < TRIPS_CACHE_TTL_MS;
-    if (fresh) {
-      // Make sure the selected trip still exists in the cached list.
-      setActiveTripIdState((current) => {
-        const list = initialCache.trips;
-        const currentValid = current && list.some((t) => t.tripId === current);
-        if (currentValid) return current;
-        const saved = localStorage.getItem(STORAGE_KEY) || null;
-        const savedValid = saved && list.some((t) => t.tripId === saved);
-        const next = savedValid ? saved : list[0]?.tripId ?? null;
-        if (next) localStorage.setItem(STORAGE_KEY, next);
-        else localStorage.removeItem(STORAGE_KEY);
-        return next;
-      });
-      return;
-    }
-    refreshTrips();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch-on-mount; state updates follow the request
+    if (!cacheIsFresh) refreshTrips();
+  }, [cacheIsFresh, refreshTrips]);
 
   const value = useMemo(
     () => ({
       trips,
-      activeTripId: activeTripIdState,
+      activeTripId,
       setActiveTripId,
       loadingTrips,
       refreshTrips,
       addTrip,
       removeTripLocal,
     }),
-    [trips, activeTripIdState, loadingTrips]
+    [trips, activeTripId, setActiveTripId, loadingTrips, refreshTrips, addTrip, removeTripLocal]
   );
 
   return <TripContext.Provider value={value}>{children}</TripContext.Provider>;

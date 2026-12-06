@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   Alert,
   Button,
@@ -12,7 +12,8 @@ import {
   TextField,
 } from "@mui/material";
 import { updateExpense, type Expense } from "../api/expenses";
-import { DEFAULT_CATEGORIES } from "../context/TripSettingsContext";
+import { DEFAULT_CATEGORIES } from "../utils/tripDefaults";
+import { errorMessage } from "../utils/errors";
 
 interface Props {
   expense: Expense | null;
@@ -23,28 +24,43 @@ interface Props {
   categories?: string[];
 }
 
-export default function ExpenseEditDialog({ expense, open, onClose, onSaved, people = [], categories = DEFAULT_CATEGORIES }: Props) {
-  const [date, setDate] = useState("");
-  const [description, setDescription] = useState("");
-  const [whoPaid, setWhoPaid] = useState("");
-  const [category, setCategory] = useState(categories[0] ?? "");
-  const [cost, setCost] = useState("");
+export default function ExpenseEditDialog({ expense, open, onClose, ...rest }: Props) {
+  if (!expense) return null;
+  // Keyed by expense so the form state is rebuilt whenever a different
+  // expense is opened.
+  return <EditForm key={expense.expenseId} expense={expense} open={open} onClose={onClose} {...rest} />;
+}
+
+function EditForm({
+  expense, open, onClose, onSaved, people = [], categories = DEFAULT_CATEGORIES,
+}: Props & { expense: Expense }) {
+  const [date, setDate] = useState(expense.date);
+  const [description, setDescription] = useState(expense.description);
+  const [whoPaid, setWhoPaid] = useState(expense.whoPaid);
+  const [category, setCategory] = useState(expense.category);
+  const [cost, setCost] = useState((expense.costCents / 100).toFixed(2));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (expense) {
-      setDate(expense.date);
-      setDescription(expense.description);
-      setWhoPaid(expense.whoPaid);
-      setCategory(expense.category);
-      setCost((expense.costCents / 100).toFixed(2));
-      setError(null);
-    }
-  }, [expense]);
+  // Keep the expense's current values selectable even if they've since been
+  // removed from the trip's people/category lists.
+  const personOptions = people.length > 0 && whoPaid && !people.includes(whoPaid)
+    ? [...people, whoPaid] : people;
+  const categoryOptions = category && !categories.includes(category)
+    ? [...categories, category] : categories;
+
+  // Discard unsaved edits so reopening the same expense starts clean.
+  const handleCancel = () => {
+    setDate(expense.date);
+    setDescription(expense.description);
+    setWhoPaid(expense.whoPaid);
+    setCategory(expense.category);
+    setCost((expense.costCents / 100).toFixed(2));
+    setError(null);
+    onClose();
+  };
 
   const handleSave = async () => {
-    if (!expense) return;
     setError(null);
 
     const costNumber = Number(cost);
@@ -55,7 +71,7 @@ export default function ExpenseEditDialog({ expense, open, onClose, onSaved, peo
 
     setSaving(true);
     try {
-      const result = await updateExpense(expense.expenseId, {
+      const result = await updateExpense(expense.expenseId, expense.tripId, {
         date,
         description: description.trim(),
         whoPaid: whoPaid.trim(),
@@ -64,15 +80,15 @@ export default function ExpenseEditDialog({ expense, open, onClose, onSaved, peo
       });
       onSaved(result.expense);
       onClose();
-    } catch (e: any) {
-      setError(e?.message ?? "Failed to update expense.");
+    } catch (e) {
+      setError(errorMessage(e, "Failed to update expense."));
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <Dialog open={open} onClose={saving ? undefined : onClose} maxWidth="xs" fullWidth>
+    <Dialog open={open} onClose={saving ? undefined : handleCancel} maxWidth="xs" fullWidth>
       <DialogTitle sx={{ fontWeight: 800 }}>Edit Expense</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ mt: 1 }}>
@@ -94,7 +110,7 @@ export default function ExpenseEditDialog({ expense, open, onClose, onSaved, peo
             fullWidth
             disabled={saving}
           />
-          {people.length > 0 ? (
+          {personOptions.length > 0 ? (
             <TextField
               select
               label="Who Paid"
@@ -103,7 +119,7 @@ export default function ExpenseEditDialog({ expense, open, onClose, onSaved, peo
               fullWidth
               disabled={saving}
             >
-              {people.map((p) => (
+              {personOptions.map((p) => (
                 <MenuItem key={p} value={p}>{p}</MenuItem>
               ))}
             </TextField>
@@ -124,7 +140,7 @@ export default function ExpenseEditDialog({ expense, open, onClose, onSaved, peo
             fullWidth
             disabled={saving}
           >
-            {categories.map((c) => (
+            {categoryOptions.map((c) => (
               <MenuItem key={c} value={c}>{c}</MenuItem>
             ))}
           </TextField>
@@ -140,7 +156,7 @@ export default function ExpenseEditDialog({ expense, open, onClose, onSaved, peo
         </Stack>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2 }}>
-        <Button onClick={onClose} disabled={saving}>
+        <Button onClick={handleCancel} disabled={saving}>
           Cancel
         </Button>
         <Button

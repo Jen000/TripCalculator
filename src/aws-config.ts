@@ -9,13 +9,6 @@ Amplify.configure({
       loginWith: {
         email: false,
         username: true,
-        oauth: {
-          domain: "YOUR_DOMAIN_PREFIX.auth.us-east-1.amazoncognito.com",
-          scopes: ["openid", "email", "profile"],
-          redirectSignIn: ["http://localhost:5173/"],
-          redirectSignOut: ["http://localhost:5173/"],
-          responseType: "code",
-        },
       },
     },
   },
