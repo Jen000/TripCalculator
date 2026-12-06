@@ -2,43 +2,43 @@ import { UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "./db.js";
 import { response } from "./response.js";
 import { getUserSub } from "./auth.js";
+import { HttpError, parseJsonBody, requireString, withErrorHandling } from "./http.js";
 
 const TABLE_NAME = process.env.TRIPS_TABLE;
 
-export const handler = async (event) => {
+export const handler = withErrorHandling("PUT /trips/{tripId}", async (event) => {
+  if (!TABLE_NAME) throw new HttpError(500, "Server misconfigured");
+
+  const userSub = getUserSub(event);
+  if (!userSub) return response(401, { message: "Unauthorized" });
+
+  const tripId = event.pathParameters?.tripId;
+  if (!tripId) return response(400, { message: "Missing tripId" });
+
+  const body = parseJsonBody(event, { required: true });
+  const name = requireString(body.name, "name", 100);
+
   try {
-    const userSub = getUserSub(event);
-    if (!userSub) return response(401, { message: "Unauthorized" });
-
-    const tripId = event.pathParameters?.tripId;
-    if (!tripId) return response(400, { message: "Missing tripId" });
-
-    const body = JSON.parse(event.body ?? "{}");
-    const { name } = body;
-    if (!name || typeof name !== "string" || !name.trim()) {
-      return response(400, { message: "name is required" });
-    }
-
+    // The key includes the caller's userSub, so only the owner's row can
+    // match; the condition turns "no such row" into an error instead of an
+    // upsert.
     await ddb.send(new UpdateCommand({
       TableName: TABLE_NAME,
       Key: { userSub, tripId },
-      // Only let the owner rename — ConditionExpression ensures row exists for this user
-      ConditionExpression: "userSub = :sub",
+      ConditionExpression: "attribute_exists(tripId)",
       UpdateExpression: "SET #n = :name, updatedAt = :updatedAt",
       ExpressionAttributeNames: { "#n": "name" },
       ExpressionAttributeValues: {
-        ":sub": userSub,
-        ":name": name.trim(),
+        ":name": name,
         ":updatedAt": new Date().toISOString(),
       },
     }));
-
-    return response(200, { message: "Trip renamed" });
   } catch (err) {
     if (err.name === "ConditionalCheckFailedException") {
-      return response(404, { message: "Trip not found" });
+      return response(403, { message: "Only the trip owner can rename this trip." });
     }
-    console.error("PUT /trips/{tripId} error:", err);
-    return response(500, { message: "Internal server error" });
+    throw err;
   }
-};
+
+  return response(200, { message: "Trip renamed" });
+});

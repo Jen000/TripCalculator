@@ -1,94 +1,38 @@
 import { PutCommand } from "@aws-sdk/lib-dynamodb";
-import { randomUUID } from "crypto";
+import { randomUUID } from "node:crypto";
 import { ddb } from "./db.js";
 import { response } from "./response.js";
 import { getUserSub } from "./auth.js";
+import { HttpError, parseJsonBody, withErrorHandling } from "./http.js";
+import { requireTripAccess } from "./access.js";
+import { parseExpenseFields } from "./expenseInput.js";
 
 const TABLE_NAME = process.env.EXPENSES_TABLE;
 
-export const handler = async (event) => {
-  try {
-    /* ----------------------------------------
-       1) Identify the user (Cognito)
-    ---------------------------------------- */
-    const userSub = getUserSub(event);
+export const handler = withErrorHandling("POST /expenses", async (event) => {
+  if (!TABLE_NAME) throw new HttpError(500, "Server misconfigured");
 
-    if (!userSub) {
-      return response(401, { message: "Unauthorized" });
-    }
+  const userSub = getUserSub(event);
+  if (!userSub) return response(401, { message: "Unauthorized" });
 
-    /* ----------------------------------------
-       2) Parse & validate request body
-    ---------------------------------------- */
-    if (!event.body) {
-      return response(400, { message: "Missing request body" });
-    }
-
-    const body = JSON.parse(event.body);
-
-    const {
-      tripId,
-      date,        // YYYY-MM-DD
-      description,
-      whoPaid,
-      category,
-      cost,        // number or string
-    } = body;
-
-    
-    if (!tripId || typeof tripId !== "string") return response(400, { message: "tripId is required" });
-    
-    if (!date || !description || !whoPaid || !category || cost == null) {
-      return response(400, { message: "Missing required fields" });
-    }
-
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      return response(400, { message: "Invalid date format" });
-    }
-
-    const costNumber = Number(cost);
-    if (!Number.isFinite(costNumber) || costNumber < 0) {
-      return response(400, { message: "Invalid cost" });
-    }
-
-    /* ----------------------------------------
-       3) Build DynamoDB item
-    ---------------------------------------- */
-    const expenseId = randomUUID();
-    const createdAt = new Date().toISOString();
-
-    const item = {
-      userSub,                   // PK
-      expenseId,                 // SK
-      createdAt,                 // attribute (for sorting later)
-      tripId,
-      date,
-      description: description.trim(),
-      whoPaid: whoPaid.trim(),
-      category: category.trim(),
-      costCents: Math.round(costNumber * 100),
-    };
-
-    /* ----------------------------------------
-       4) Write to DynamoDB
-    ---------------------------------------- */
-    await ddb.send(
-      new PutCommand({
-        TableName: TABLE_NAME,
-        Item: item,
-      })
-    );
-
-    /* ----------------------------------------
-       5) Return success
-    ---------------------------------------- */
-    return response(201, {
-      message: "Expense created",
-      expense: item,
-    });
-
-  } catch (err) {
-    console.error("POST /expenses error:", err);
-    return response(500, { message: "Internal server error" });
+  const body = parseJsonBody(event, { required: true });
+  const { tripId } = body;
+  if (!tripId || typeof tripId !== "string") {
+    return response(400, { message: "tripId is required" });
   }
-};
+  const fields = parseExpenseFields(body);
+
+  await requireTripAccess(userSub, tripId);
+
+  const item = {
+    userSub,                         // PK — the member who recorded it
+    expenseId: randomUUID(),         // SK
+    createdAt: new Date().toISOString(),
+    tripId,
+    ...fields,
+  };
+
+  await ddb.send(new PutCommand({ TableName: TABLE_NAME, Item: item }));
+
+  return response(201, { message: "Expense created", expense: item });
+});

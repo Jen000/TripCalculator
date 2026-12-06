@@ -1,46 +1,37 @@
 #!/bin/bash
-# deploy.sh — zips and deploys all Lambda functions
-# Usage: ./deploy.sh
-# Prerequisites: aws cli configured, correct AWS_PROFILE / region set
+# deploy.sh — zips and deploys the code for all Lambda functions.
+#
+# Usage: ./deploy.sh [function-name ...]     (no arguments = all functions)
+# Prerequisites: aws cli configured, correct AWS_PROFILE / region set.
+#
+# Run ./configure-lambdas.sh first whenever the runtime or the required
+# environment variables change (see README).
 
-set -e  # exit on any error
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./functions.sh
 
-REGION="us-east-1" 
-
-# Map of function-name -> handler-file
-# Left side = your Lambda function name in AWS
-# Right side = path to the handler file
-declare -A FUNCTIONS=(
-  ["trip-put-trip"]="trips/putTrip.js"
-  ["get-trip"]="trips/getTrip.js"
-  ["post-trip"]="trips/postTrip.js"
-  ["delete-trip"]="trips/deleteTrip.js"
-  ["trip-get-settings"]="trips/getTripSettings.js"
-  ["put-trip-settings"]="trips/putTripSettings.js"
-  ["post-trip-member"]="trips/postTripMember.js"
-  ["delete-trip-member"]="trips/deleteTripMember.js"
-  ["exportTripCSV"]="trips/exportTripCsv.js"
-  ["get-expenses"]="expenses/getExpenses.js"
-  ["post-expense"]="expenses/postExpense.js"
-  ["put-expense"]="expenses/putExpense.js"
-  ["delete-expense"]="expenses/deleteExpense.js"
-  ["get-payments"]="payments/getPayments.js"
-  ["post-payment"]="payments/postPayment.js"
-  ["delete-payment"]="payments/deletePayment.js"
-  ["get-me"]="users/getMe.js"
-  ["put-me"]="users/putMe.js"
-)
+ONLY=("$@")
+wanted() {
+  [ ${#ONLY[@]} -eq 0 ] && return 0
+  for name in "${ONLY[@]}"; do [ "$name" = "$1" ] && return 0; done
+  return 1
+}
 
 TMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TMP_DIR"' EXIT
 
-for FUNCTION_NAME in "${!FUNCTIONS[@]}"; do
-  HANDLER_FILE="${FUNCTIONS[$FUNCTION_NAME]}"
+for entry in "${FUNCTION_MAP[@]}"; do
+  FUNCTION_NAME="${entry%%:*}"
+  HANDLER_FILE="${entry#*:}"
+  wanted "$FUNCTION_NAME" || continue
   ZIP_PATH="$TMP_DIR/$FUNCTION_NAME.zip"
 
   echo "📦 Packaging $FUNCTION_NAME ($HANDLER_FILE)..."
 
-  # Each zip contains the handler + the shared/ folder
-  zip -j "$ZIP_PATH" "$HANDLER_FILE" shared/db.js shared/response.js shared/auth.js package.json > /dev/null
+  # Each zip is flat (-j): the handler plus every shared module, which is why
+  # handlers import "./db.js" rather than "../shared/db.js".
+  zip -j "$ZIP_PATH" "$HANDLER_FILE" shared/*.js package.json > /dev/null
 
   echo "🚀 Deploying $FUNCTION_NAME..."
   aws lambda update-function-code \
@@ -49,8 +40,9 @@ for FUNCTION_NAME in "${!FUNCTIONS[@]}"; do
     --region "$REGION" \
     --output text --query 'FunctionName' \
     | xargs -I{} echo "   ✅ {}"
+
+  aws lambda wait function-updated --function-name "$FUNCTION_NAME" --region "$REGION"
 done
 
-rm -rf "$TMP_DIR"
 echo ""
-echo "✅ All functions deployed!"
+echo "✅ Deploy complete."

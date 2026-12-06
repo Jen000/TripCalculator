@@ -1,48 +1,51 @@
 import { PutCommand } from "@aws-sdk/lib-dynamodb";
-import { randomUUID } from "crypto";
+import { randomUUID } from "node:crypto";
 import { ddb } from "./db.js";
 import { response } from "./response.js";
 import { getUserSub } from "./auth.js";
+import { HttpError, parseJsonBody, requireString, withErrorHandling } from "./http.js";
+import { requireTripAccess } from "./access.js";
 
 const TABLE_NAME = process.env.PAYMENTS_TABLE;
 
-export const handler = async (event) => {
-  try {
-    const userSub = getUserSub(event);
-    if (!userSub) return response(401, { message: "Unauthorized" });
+export const handler = withErrorHandling("POST /trips/{tripId}/payments", async (event) => {
+  if (!TABLE_NAME) throw new HttpError(500, "Server misconfigured");
 
-    const tripId = event.pathParameters?.tripId;
-    if (!tripId) return response(400, { message: "Missing tripId" });
+  const userSub = getUserSub(event);
+  if (!userSub) return response(401, { message: "Unauthorized" });
 
-    const body = JSON.parse(event.body ?? "{}");
-    const { fromUser, toUser, amountCents, note } = body;
+  const tripId = event.pathParameters?.tripId;
+  if (!tripId) return response(400, { message: "Missing tripId" });
 
-    if (!fromUser || !toUser) return response(400, { message: "fromUser and toUser are required" });
+  const body = parseJsonBody(event, { required: true });
+  const fromUser = requireString(body.fromUser, "fromUser", 100);
+  const toUser = requireString(body.toUser, "toUser", 100);
 
-    const amount = Number(amountCents);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      return response(400, { message: "Invalid amountCents" });
-    }
-
-    const payment = {
-      paymentId: randomUUID(),
-      tripId,
-      fromUser: fromUser.trim(),
-      toUser: toUser.trim(),
-      amountCents: Math.round(amount),
-      note: note?.trim() ?? null,
-      recordedBy: userSub,
-      createdAt: new Date().toISOString(),
-    };
-
-    await ddb.send(new PutCommand({
-      TableName: TABLE_NAME,
-      Item: payment,
-    }));
-
-    return response(201, { message: "Payment recorded", payment });
-  } catch (err) {
-    console.error("POST /trips/{tripId}/payments error:", err);
-    return response(500, { message: "Internal server error" });
+  const amount = Number(body.amountCents);
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 1e11) {
+    return response(400, { message: "Invalid amountCents" });
   }
-};
+
+  let note = null;
+  if (body.note != null) {
+    if (typeof body.note !== "string") return response(400, { message: "note must be a string" });
+    note = body.note.trim().slice(0, 500) || null;
+  }
+
+  await requireTripAccess(userSub, tripId);
+
+  const payment = {
+    paymentId: randomUUID(),
+    tripId,
+    fromUser,
+    toUser,
+    amountCents: Math.round(amount),
+    note,
+    recordedBy: userSub,
+    createdAt: new Date().toISOString(),
+  };
+
+  await ddb.send(new PutCommand({ TableName: TABLE_NAME, Item: payment }));
+
+  return response(201, { message: "Payment recorded", payment });
+});

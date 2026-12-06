@@ -1,132 +1,118 @@
-import {
-  DeleteCommand,
-  GetCommand,
-  QueryCommand,
-  BatchWriteCommand,
-} from "@aws-sdk/lib-dynamodb";
-import { ddb } from "./db.js";
+import { DeleteCommand, GetCommand } from "@aws-sdk/lib-dynamodb";
+import { batchDelete, ddb, queryAll } from "./db.js";
 import { response } from "./response.js";
 import { getUserSub } from "./auth.js";
-
+import { HttpError, withErrorHandling } from "./http.js";
+import { EXPENSES_TRIP_INDEX } from "./access.js";
 
 const TRIPS_TABLE = process.env.TRIPS_TABLE;
 const EXPENSES_TABLE = process.env.EXPENSES_TABLE;
 const EXPENSES_GSI = process.env.EXPENSES_GSI || "gsiUserTrip";
 const TRIP_SETTINGS_TABLE = process.env.TRIP_SETTINGS_TABLE;
 const TRIP_MEMBERSHIPS_TABLE = process.env.TRIP_MEMBERSHIPS_TABLE;
+const PAYMENTS_TABLE = process.env.PAYMENTS_TABLE;
+const PAYMENTS_TRIP_INDEX = process.env.PAYMENTS_TRIP_INDEX || "tripId-index";
 
-async function batchDelete(tableName, keys) {
-  for (let i = 0; i < keys.length; i += 25) {
-    const chunk = keys.slice(i, i + 25);
-    const out = await ddb.send(
-      new BatchWriteCommand({
-        RequestItems: {
-          [tableName]: chunk.map((Key) => ({ DeleteRequest: { Key } })),
-        },
-      })
-    );
+// Keys of every expense in the trip, including ones recorded by other
+// members. Falls back to just the owner's expenses if the trip-wide index
+// can't be read (e.g. this function's role lacks access to it).
+async function listTripExpenseKeys(userSub, tripId) {
+  let items;
+  try {
+    items = await queryAll({
+      TableName: EXPENSES_TABLE,
+      IndexName: EXPENSES_TRIP_INDEX,
+      KeyConditionExpression: "tripId = :t",
+      ExpressionAttributeValues: { ":t": tripId },
+      ProjectionExpression: "userSub, expenseId",
+    });
+  } catch (err) {
+    console.warn("Trip-wide expense lookup failed, deleting owner's expenses only:", err.message);
+    items = await queryAll({
+      TableName: EXPENSES_TABLE,
+      IndexName: EXPENSES_GSI,
+      KeyConditionExpression: "userSub = :u AND tripId = :t",
+      ExpressionAttributeValues: { ":u": userSub, ":t": tripId },
+      ProjectionExpression: "userSub, expenseId",
+    });
+  }
+  return items.map((x) => ({ userSub: x.userSub, expenseId: x.expenseId }));
+}
 
-    // If DynamoDB throttles, it returns UnprocessedItems. Retry a couple times.
-    let unprocessed = out.UnprocessedItems?.[tableName] ?? [];
-    let attempts = 0;
-    while (unprocessed.length && attempts < 3) {
-      attempts += 1;
-      const retry = await ddb.send(
-        new BatchWriteCommand({
-          RequestItems: { [tableName]: unprocessed },
-        })
-      );
-      unprocessed = retry.UnprocessedItems?.[tableName] ?? [];
-    }
+// Secondary cleanup must never fail the request: the trip itself is already
+// gone, so log and move on.
+async function bestEffort(label, fn) {
+  try {
+    await fn();
+  } catch (err) {
+    console.warn(`${label} cleanup failed:`, err.message);
   }
 }
 
-export const handler = async (event) => {
+export const handler = withErrorHandling("DELETE /trips/{tripId}", async (event) => {
+  if (!TRIPS_TABLE || !EXPENSES_TABLE) throw new HttpError(500, "Server misconfigured");
+
+  const userSub = getUserSub(event);
+  if (!userSub) return response(401, { message: "Unauthorized" });
+
+  const tripId = event?.pathParameters?.tripId;
+  if (!tripId) return response(400, { message: "tripId required" });
+
+  // 1) Delete the trip row. The key includes the caller's userSub, so the
+  // condition fails for anyone but the owner — and nothing else is touched
+  // unless this succeeds.
   try {
-    if (!TRIPS_TABLE || !EXPENSES_TABLE) {
-      return response(500, { message: "Missing env vars TRIPS_TABLE/EXPENSES_TABLE" });
+    await ddb.send(new DeleteCommand({
+      TableName: TRIPS_TABLE,
+      Key: { userSub, tripId },
+      ConditionExpression: "attribute_exists(tripId)",
+    }));
+  } catch (err) {
+    if (err.name === "ConditionalCheckFailedException") {
+      return response(403, { message: "Only the trip owner can delete this trip." });
     }
+    throw err;
+  }
 
-    const userSub = getUserSub(event);
-    if (!userSub) return response(401, { message: "Unauthorized" });
+  // 2) Delete every expense in the trip.
+  const expenseKeys = await listTripExpenseKeys(userSub, tripId);
+  if (expenseKeys.length) await batchDelete(EXPENSES_TABLE, expenseKeys);
 
-    const tripId = event?.pathParameters?.tripId;
-    if (!tripId) return response(400, { message: "tripId required" });
-
-    // 0) Look up trip members before deleting anything so we can clean
-    // up TripMemberships rows at the end.
-    let memberSubsToClean = [];
-    if (TRIP_MEMBERSHIPS_TABLE && TRIP_SETTINGS_TABLE) {
-      try {
+  // 3) Membership rows, settings, and payments.
+  if (TRIP_SETTINGS_TABLE) {
+    await bestEffort("TripMemberships/TripSettings", async () => {
+      if (TRIP_MEMBERSHIPS_TABLE) {
         const settings = await ddb.send(new GetCommand({
           TableName: TRIP_SETTINGS_TABLE,
           Key: { tripId },
         }));
-        memberSubsToClean = (settings.Item?.members ?? [])
+        const membershipKeys = (settings.Item?.members ?? [])
           .map((m) => m.userId)
-          .filter(Boolean);
-      } catch (err) {
-        console.warn("Could not fetch trip members for cleanup:", err.message);
+          .filter(Boolean)
+          .map((memberSub) => ({ userSub: memberSub, tripId }));
+        if (membershipKeys.length) await batchDelete(TRIP_MEMBERSHIPS_TABLE, membershipKeys);
       }
-    }
-
-    // 1) Delete the trip row
-    await ddb.send(
-      new DeleteCommand({
-        TableName: TRIPS_TABLE,
-        Key: { userSub, tripId },
-      })
-    );
-
-    // 2) Fetch all expenses for this user+trip (via GSI)
-    let keysToDelete = [];
-    let ExclusiveStartKey;
-
-    do {
-      const res = await ddb.send(
-        new QueryCommand({
-          TableName: EXPENSES_TABLE,
-          IndexName: EXPENSES_GSI,
-          KeyConditionExpression: "userSub = :u AND tripId = :t",
-          ExpressionAttributeValues: { ":u": userSub, ":t": tripId },
-          ProjectionExpression: "userSub, expenseId",
-          ExclusiveStartKey,
-        })
-      );
-
-      const batch = (res.Items ?? []).map((x) => ({
-        userSub: x.userSub,
-        expenseId: x.expenseId,
-      }));
-
-      keysToDelete = keysToDelete.concat(batch);
-      ExclusiveStartKey = res.LastEvaluatedKey;
-    } while (ExclusiveStartKey);
-
-    // 3) Delete expenses in batches
-    if (keysToDelete.length) {
-      await batchDelete(EXPENSES_TABLE, keysToDelete);
-    }
-
-    // 4) Clean up TripMemberships rows for the (now-deleted) trip's members.
-    if (TRIP_MEMBERSHIPS_TABLE && memberSubsToClean.length) {
-      const membershipKeys = memberSubsToClean.map((memberSub) => ({
-        userSub: memberSub,
-        tripId,
-      }));
-      try {
-        await batchDelete(TRIP_MEMBERSHIPS_TABLE, membershipKeys);
-      } catch (err) {
-        console.warn("TripMemberships cleanup failed:", err.message);
-      }
-    }
-
-    return response(200, {
-      message: "Trip deleted",
-      deletedExpenses: keysToDelete.length,
+      await ddb.send(new DeleteCommand({ TableName: TRIP_SETTINGS_TABLE, Key: { tripId } }));
     });
-  } catch (err) {
-    console.error("DELETE /trips/{tripId} error:", err);
-    return response(500, { message: err?.message || "Internal server error" });
   }
-};
+
+  if (PAYMENTS_TABLE) {
+    await bestEffort("Payments", async () => {
+      const payments = await queryAll({
+        TableName: PAYMENTS_TABLE,
+        IndexName: PAYMENTS_TRIP_INDEX,
+        KeyConditionExpression: "tripId = :t",
+        ExpressionAttributeValues: { ":t": tripId },
+        ProjectionExpression: "paymentId",
+      });
+      if (payments.length) {
+        await batchDelete(PAYMENTS_TABLE, payments.map((p) => ({ paymentId: p.paymentId })));
+      }
+    });
+  }
+
+  return response(200, {
+    message: "Trip deleted",
+    deletedExpenses: expenseKeys.length,
+  });
+});

@@ -1,51 +1,33 @@
 import { PutCommand } from "@aws-sdk/lib-dynamodb";
-import { randomUUID } from "crypto";
+import { randomUUID } from "node:crypto";
 import { ddb } from "./db.js";
 import { response } from "./response.js";
 import { getUserSub } from "./auth.js";
+import { HttpError, parseJsonBody, requireString, withErrorHandling } from "./http.js";
 
 const TRIPS_TABLE = process.env.TRIPS_TABLE;
 
-export const handler = async (event) => {
-  try {
-    const userSub = getUserSub(event);
-    if (!userSub) return response(401, { message: "Unauthorized" });
+export const handler = withErrorHandling("POST /trips", async (event) => {
+  if (!TRIPS_TABLE) throw new HttpError(500, "Server misconfigured");
 
-    if (!event.body) return response(400, { message: "Missing body" });
-    const { name } = JSON.parse(event.body);
+  const userSub = getUserSub(event);
+  if (!userSub) return response(401, { message: "Unauthorized" });
 
-    if (!name || typeof name !== "string" || !name.trim()) {
-      return response(400, { message: "Trip name is required" });
-    }
+  const body = parseJsonBody(event, { required: true });
+  const name = requireString(body.name, "Trip name", 100);
 
-    const tripId = randomUUID();
-    const createdAt = new Date().toISOString();
+  const trip = {
+    userSub,                 // PK — the owner
+    tripId: randomUUID(),    // SK
+    name,
+    createdAt: new Date().toISOString(),
+  };
 
-    const trip = {
-      userSub,     // PK
-      tripId,      // SK
-      name: name.trim(),
-      createdAt,
-    };
+  await ddb.send(new PutCommand({
+    TableName: TRIPS_TABLE,
+    Item: trip,
+    ConditionExpression: "attribute_not_exists(tripId)",
+  }));
 
-    await ddb.send(
-      new PutCommand({
-        TableName: TRIPS_TABLE,
-        Item: trip,
-        // Optional safety: prevent accidental overwrite
-        ConditionExpression: "attribute_not_exists(userSub) AND attribute_not_exists(tripId)",
-      })
-    );
-
-    return response(201, { trip });
-  } catch (err) {
-    console.error("POST /trips error:", err);
-
-    // If ConditionExpression fails, DynamoDB throws ConditionalCheckFailedException
-    if (err?.name === "ConditionalCheckFailedException") {
-      return response(409, { message: "Trip already exists" });
-    }
-
-    return response(500, { message: "Internal server error" });
-  }
-};
+  return response(201, { trip });
+});

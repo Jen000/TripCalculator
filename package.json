@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:lambdas": "node --test src/trip-lambdas/test/handlers.test.mjs"
   },
   "dependencies": {
     "@aws-amplify/auth": "^6.18.0",
@@ -28,12 +29,16 @@
     "recharts": "^3.8.1"
   },
   "devDependencies": {
+    "@aws-sdk/client-cognito-identity-provider": "^3.1185.0",
+    "@aws-sdk/client-dynamodb": "^3.1185.0",
+    "@aws-sdk/lib-dynamodb": "^3.1185.0",
     "@eslint/js": "^9.39.1",
     "@types/node": "^24.10.9",
     "@types/react": "^19.2.10",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.1",
     "autoprefixer": "^10.4.23",
+    "aws-sdk-client-mock": "^4.1.0",
     "babel-plugin-react-compiler": "^1.0.0",
     "eslint": "^9.39.1",
     "eslint-plugin-react-hooks": "^7.0.1",
