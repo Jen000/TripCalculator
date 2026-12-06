@@ -83,8 +83,6 @@ export default function TripSettingsPage() {
   // Reset initialized flag when trip changes
   useEffect(() => {
     setPeopleInitialized(false);
-    // Status messages belong to the trip they were raised for.
-    setRenameMsg(null); setPeopleMsg(null); setCatMsg(null); setBudgetMsg(null); setInviteMsg(null);
   }, [activeTripId]);
 
   const savePeopleList = async (updated: string[]) => {
@@ -220,6 +218,11 @@ export default function TripSettingsPage() {
   const [inviteLoading, setInviteLoading] = useState(false);
   const [inviteMsg, setInviteMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [removingMember, setRemovingMember] = useState<string | null>(null);
+
+  // Status messages belong to the trip they were raised for.
+  useEffect(() => {
+    setRenameMsg(null); setPeopleMsg(null); setCatMsg(null); setBudgetMsg(null); setInviteMsg(null);
+  }, [activeTripId]);
 
   const handleInvite = async () => {
     if (!activeTripId || !inviteEmail.trim()) return;
