@@ -1,4 +1,6 @@
 import { apiJson } from "./client";
+import type { Share } from "../utils/receiptSplit";
+import type { SavedReceiptItem } from "./splits";
 
 export type Expense = {
   expenseId: string;
@@ -9,6 +11,9 @@ export type Expense = {
   whoPaid: string;
   category: string;
   costCents: number;
+  /** Itemized split from a scanned receipt; overrides the trip's split rules. */
+  shares?: Share[];
+  receiptItems?: SavedReceiptItem[];
 };
 
 export type ExpenseInput = {
@@ -17,6 +22,9 @@ export type ExpenseInput = {
   whoPaid: string;
   category: string;
   cost: number;
+  /** Must add up to `cost`. Omit on edit to drop an existing itemized split. */
+  shares?: Share[];
+  receiptItems?: SavedReceiptItem[];
 };
 
 export function getExpenses(tripId: string) {

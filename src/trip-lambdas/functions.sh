@@ -27,9 +27,25 @@ FUNCTION_MAP=(
   "delete-payment:payments/deletePayment.js"
   "get-me:users/getMe.js"
   "put-me:users/putMe.js"
+  "scan-receipt:receipts/scanReceipt.js"
+  "splits:splits/splits.js"
 )
 
+# Created and configured by create-receipt-infra.sh (own role, own table), so
+# configure-lambdas.sh leaves them alone.
+RECEIPT_FUNCTIONS=("scan-receipt" "splits")
+
 FUNCTIONS=()
+TRIP_FUNCTIONS=()
 for entry in "${FUNCTION_MAP[@]}"; do
-  FUNCTIONS+=("${entry%%:*}")
+  FN="${entry%%:*}"
+  FUNCTIONS+=("$FN")
+  [[ " ${RECEIPT_FUNCTIONS[*]} " == *" $FN "* ]] || TRIP_FUNCTIONS+=("$FN")
 done
+unset FN
+
+# Builds a flat deployment zip: the handler plus every shared module (which is
+# why handlers import "./db.js" rather than "../shared/db.js").
+package_function() { # <handler file> <zip path>
+  zip -j "$2" "$1" shared/*.js package.json > /dev/null
+}

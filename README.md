@@ -7,6 +7,9 @@ A full-stack travel expense tracker built with React, AWS serverless architectur
 ### User Experience
 - **Multiple Trip Management** - Create and organize unlimited trips
 - **Expense Tracking** - Add, view, and manage expenses per trip
+- **Receipt Splitting** - Photograph or upload a receipt, tap who had each item, and tax and tip
+  are shared in proportion. Save it as a trip expense (Settle Up uses the exact per-person
+  amounts) or as a one-off split with friends outside any trip, and tick people off as they pay
 - **Summary Dashboard** - View expense breakdowns and totals
 - **CSV Export** - Download expense reports for your records
 - **Account Management** - Update profile settings and password
@@ -63,6 +66,17 @@ All routes require a Cognito ID token (`Authorization: Bearer <token>`).
 - `GET /trips/{tripId}/payments` - Recorded payments
 - `POST /trips/{tripId}/payments` - Record a payment
 - `DELETE /trips/{tripId}/payments/{paymentId}` - Delete a payment
+
+### Receipts and one-off splits
+- `POST /receipts/scan` - Read a receipt photo (`{ image: <base64 JPEG/PNG, max 5 MB> }`) with
+  Amazon Textract and return the merchant, date, items, tax, tip and total. The image isn't stored.
+- `GET /splits` - Your one-off splits (private to you)
+- `POST /splits` - Save a one-off split
+- `PUT /splits/{splitId}` - Update a split (including who has paid)
+- `DELETE /splits/{splitId}` - Delete a split
+
+An expense may also carry `shares` (`[{ name, cents }]`, adding up to the cost) and
+`receiptItems`; when present, Settle Up uses the shares instead of the trip's split rules.
 
 ### Profile
 - `GET /users/me`, `PUT /users/me` - Your display name
@@ -185,6 +199,7 @@ Open [http://localhost:5173](http://localhost:5173) in your browser.
 | TripMemberships | `userSub` (member) | `tripId` | – |
 | Payments | `paymentId` | – | `tripId-index` (PK `tripId`) |
 | Users | `userSub` | – | – |
+| Splits | `userSub` | `splitId` | – |
 
 ### AWS Lambda
 
@@ -213,6 +228,23 @@ so each function needs:
 - **IAM:** `dynamodb:GetItem` on Trips and TripSettings, and `dynamodb:Query` on the
   `tripId-index` of the tables it reads. `./configure-lambdas.sh --grant-iam` attaches an
   inline policy for this to each function's role.
+
+#### Receipt splitting
+
+`create-receipt-infra.sh` sets up everything receipt splitting needs, in one go: the `Splits`
+table, a `trip-receipts-lambda-role` role allowed to call Textract `AnalyzeExpense` and use that
+table, the `scan-receipt` and `splits` functions, and the API routes (attached to your existing
+HTTP API with its JWT authorizer). Run it once, from CloudShell, before `deploy.sh`:
+
+```bash
+cd src/trip-lambdas
+./create-receipt-infra.sh --dry-run   # preview
+./create-receipt-infra.sh
+./deploy.sh put-expense scan-receipt splits
+```
+
+Make sure the API's CORS settings allow `PUT` and `DELETE`. Textract charges about one cent
+per scanned receipt; entering items by hand costs nothing.
 
 Run the handler tests with `npm run test:lambdas` from the repo root.
 
@@ -264,7 +296,9 @@ npm run dev
 
 ### Backend Testing
 ```bash
-npm run test:lambdas   # unit tests for the Lambda handlers (mocked DynamoDB/Cognito)
+npm test               # everything below
+npm run test:lambdas   # unit tests for the Lambda handlers (mocked DynamoDB/Cognito/Textract)
+npm run test:unit      # receipt split math
 ```
 For live checks, call the API with a real ID token and watch the function's CloudWatch logs.
 

@@ -11,9 +11,12 @@ import { errorMessage } from "../utils/errors";
 import { useExpenses } from "../context/ExpensesContext";
 import { postExpense } from "../api/expenses";
 import { track } from "../analytics";
+import { useNavigate } from "react-router-dom";
+import ReceiptLongOutlinedIcon from "@mui/icons-material/ReceiptLongOutlined";
 
 export default function ExpenseForm() {
   const { activeTripId, trips, loadingTrips } = useTrip();
+  const navigate = useNavigate();
   const { getSettings, loadSettings, loadingSettings } = useTripSettings();
   const { addExpenseLocal } = useExpenses();
 
@@ -89,7 +92,16 @@ export default function ExpenseForm() {
 
   return (
     <Stack spacing={2}>
-      <Typography variant="h5" fontWeight={800}>Add Expense — {activeTripName}</Typography>
+      <Stack direction="row" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap={1}>
+        <Typography variant="h5" fontWeight={800}>Add Expense — {activeTripName}</Typography>
+        <Button
+          variant="outlined"
+          startIcon={<ReceiptLongOutlinedIcon />}
+          onClick={() => navigate(`/splits/new?trip=${encodeURIComponent(activeTripId ?? "")}`)}
+        >
+          Scan a receipt
+        </Button>
+      </Stack>
       <Card>
         <CardContent>
           <Stack spacing={2}>
