@@ -76,3 +76,13 @@ export function SettleUpSkeleton() {
     </Stack>
   );
 }
+
+/** Shown while a lazily loaded page chunk is downloading. */
+export function PageFallback() {
+  return (
+    <Stack spacing={2}>
+      <Skeleton variant="text" width={220} height={40} />
+      <TableSkeleton rows={4} />
+    </Stack>
+  );
+}

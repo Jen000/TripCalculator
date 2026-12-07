@@ -39,22 +39,9 @@ import { useExpenses } from "../context/ExpensesContext";
 import { deleteExpense, type Expense } from "../api/expenses";
 import ExpenseEditDialog from "../components/ExpenseEditDialog";
 import { AllExpensesSkeleton } from "../components/PageSkeletons";
-
-const CATEGORIES = [
-  "All",
-  "Lodging",
-  "Gas",
-  "Food",
-  "Coffee",
-  "Groceries",
-  "Activities",
-  "Park Fees",
-  "Transit / Parking",
-  "Shopping",
-  "Flights",
-  "Rental Car",
-  "Misc",
-];
+import { DEFAULT_CATEGORIES } from "../utils/tripDefaults";
+import { resolveTripPeople } from "../utils/people";
+import { errorMessage } from "../utils/errors";
 
 function formatMoneyFromCents(cents: number) {
   return (cents / 100).toLocaleString(undefined, { style: "currency", currency: "USD" });
@@ -79,8 +66,11 @@ export default function AllExpenses() {
     [trips, activeTripId]
   );
 
-  const expenses = (activeTripId && cacheGetExpenses(activeTripId)) || [];
-  const hasCached = activeTripId ? cacheGetExpenses(activeTripId) !== null : false;
+  const cachedExpenses = activeTripId ? cacheGetExpenses(activeTripId) : null;
+  const expenses = useMemo(() => cachedExpenses ?? [], [cachedExpenses]);
+  const hasCached = cachedExpenses !== null;
+  const people = useMemo(() => resolveTripPeople(settings), [settings]);
+  const categories = settings?.categories?.length ? settings.categories : DEFAULT_CATEGORIES;
   const loading = !!activeTripId && !hasCached && expensesLoading(activeTripId);
   const [error, setError] = useState("");
 
@@ -100,12 +90,19 @@ export default function AllExpenses() {
 
   useEffect(() => {
     if (loadingTrips || !activeTripId) return;
-    setError("");
     loadSettings(activeTripId);
-    loadExpenses(activeTripId).catch((e: any) =>
-      setError(e?.message ?? "Failed to load expenses")
+    loadExpenses(activeTripId).then(
+      () => setError(""),
+      (e) => setError(errorMessage(e, "Failed to load expenses"))
     );
-  }, [activeTripId, loadingTrips]);
+  }, [activeTripId, loadingTrips, loadExpenses, loadSettings]);
+
+  // The trip's own categories, plus any still used by existing expenses.
+  const categoryOptions = useMemo(() => {
+    const seen = new Set(categories);
+    const extra = expenses.map((e) => e.category).filter((c) => c && !seen.has(c));
+    return ["All", ...categories, ...Array.from(new Set(extra)).sort()];
+  }, [categories, expenses]);
 
   const allPayers = useMemo(() => {
     const set = new Set(expenses.map((e) => e.whoPaid));
@@ -139,8 +136,8 @@ export default function AllExpenses() {
       await deleteExpense(deleteTarget.expenseId, deleteTarget.tripId);
       removeExpenseLocal(deleteTarget.tripId, deleteTarget.expenseId);
       setDeleteTarget(null);
-    } catch (e: any) {
-      setDeleteError(e?.message ?? "Failed to delete expense.");
+    } catch (e) {
+      setDeleteError(errorMessage(e, "Failed to delete expense."));
     } finally {
       setDeleting(false);
     }
@@ -198,7 +195,7 @@ export default function AllExpenses() {
               size="small"
               sx={{ minWidth: 160 }}
             >
-              {CATEGORIES.map((c) => (
+              {categoryOptions.map((c) => (
                 <MenuItem key={c} value={c}>
                   {c}
                 </MenuItem>
@@ -308,8 +305,8 @@ export default function AllExpenses() {
         open={editOpen}
         onClose={() => setEditOpen(false)}
         onSaved={handleSaved}
-        people={settings?.people ?? []}
-        categories={settings?.categories ?? []}
+        people={people}
+        categories={categories}
       />
 
       {/* Delete confirmation dialog */}

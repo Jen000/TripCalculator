@@ -1,23 +1,26 @@
-import { Routes, Route, useLocation } from "react-router-dom";
+import { Navigate, Routes, Route, useLocation } from "react-router-dom";
 import { trackPageview } from "./analytics";
 import { TripProvider } from "./context/TripContext";
 import { UserProvider } from "./context/UserContext";
-import { BudgetProvider } from "./context/BudgetContext";
 import { TripSettingsProvider } from "./context/TripSettingsContext";
 import { ExpensesProvider } from "./context/ExpensesContext";
 import { PaymentsProvider } from "./context/PaymentsContext";
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { ThemeProvider, CssBaseline } from "@mui/material";
 import { makeTheme } from "./theme";
 
 import AuthGate from "./components/AuthGate";
 import Layout from "./components/Layout";
-import Summary from "./pages/Summary";
-import ExpenseForm from "./pages/ExpenseForm";
-import Settings from "./pages/Settings";
-import AllExpenses from "./pages/AllExpenses";
-import TripSettingsPage from "./pages/TripSettings";
-import SettleUpPage from "./pages/SettleUp";
+import { PageFallback } from "./components/PageSkeletons";
+
+// Each page is its own chunk, so e.g. the charting library is only downloaded
+// for the Summary page.
+const Summary = lazy(() => import("./pages/Summary"));
+const ExpenseForm = lazy(() => import("./pages/ExpenseForm"));
+const Settings = lazy(() => import("./pages/Settings"));
+const AllExpenses = lazy(() => import("./pages/AllExpenses"));
+const TripSettingsPage = lazy(() => import("./pages/TripSettings"));
+const SettleUpPage = lazy(() => import("./pages/SettleUp"));
 
 function PageviewTracker() {
   const location = useLocation();
@@ -44,24 +47,25 @@ export default function App() {
           <TripProvider>
             <UserProvider>
               <TripSettingsProvider>
-                <BudgetProvider>
-                  <ExpensesProvider>
-                    <PaymentsProvider>
-                      <PageviewTracker />
-                      <Layout user={user} onLogout={signOut}
-                        mode={mode} onToggleMode={() => setMode((m) => m === "dark" ? "light" : "dark")}>
-                        <Routes>
-                          <Route path="/" element={<Summary />} />
-                          <Route path="/expenses" element={<ExpenseForm />} />
-                          <Route path="/expenses/all" element={<AllExpenses />} />
-                          <Route path="/trip-settings" element={<TripSettingsPage />} />
-                          <Route path="/settle-up" element={<SettleUpPage />} />
-                          <Route path="/settings" element={<Settings />} />
-                        </Routes>
-                      </Layout>
-                    </PaymentsProvider>
-                  </ExpensesProvider>
-                </BudgetProvider>
+                <ExpensesProvider>
+                  <PaymentsProvider>
+                    <PageviewTracker />
+                    <Layout user={user} onLogout={signOut}
+                      mode={mode} onToggleMode={() => setMode((m) => m === "dark" ? "light" : "dark")}>
+                      <Suspense fallback={<PageFallback />}>
+                      <Routes>
+                        <Route path="/" element={<Summary />} />
+                        <Route path="/expenses" element={<ExpenseForm />} />
+                        <Route path="/expenses/all" element={<AllExpenses />} />
+                        <Route path="/trip-settings" element={<TripSettingsPage />} />
+                        <Route path="/settle-up" element={<SettleUpPage />} />
+                        <Route path="/settings" element={<Settings />} />
+                        <Route path="*" element={<Navigate to="/" replace />} />
+                      </Routes>
+                      </Suspense>
+                    </Layout>
+                  </PaymentsProvider>
+                </ExpensesProvider>
               </TripSettingsProvider>
             </UserProvider>
           </TripProvider>

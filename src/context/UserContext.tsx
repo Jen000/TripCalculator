@@ -1,9 +1,7 @@
 import type { ReactNode } from "react";
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { fetchAuthSession } from "aws-amplify/auth";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { apiJson } from "../api/client";
 import { identify } from "../analytics";
-
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
 
 type UserProfile = {
   userSub: string;
@@ -19,21 +17,6 @@ type UserContextValue = {
 
 const UserContext = createContext<UserContextValue | null>(null);
 
-async function authedFetch(path: string, init?: RequestInit) {
-  const session = await fetchAuthSession();
-  const token = session.tokens?.idToken?.toString();
-  const res = await fetch(`${API_BASE_URL}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers || {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-  });
-  if (!res.ok) throw new Error(await res.text());
-  return res;
-}
-
 export function UserProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loadingProfile, setLoadingProfile] = useState(true);
@@ -41,12 +24,11 @@ export function UserProvider({ children }: { children: ReactNode }) {
   const refreshProfile = useCallback(async () => {
     setLoadingProfile(true);
     try {
-      const res = await authedFetch("/users/me");
-      const data = await res.json();
+      const data = await apiJson<UserProfile>("/users/me");
       setProfile(data);
       if (data?.userSub) identify(data.userSub, { firstName: data.firstName });
-    } catch {
-      // Backend not wired yet — set empty profile
+    } catch (err) {
+      console.error("Failed to load profile:", err);
       setProfile(null);
     } finally {
       setLoadingProfile(false);
@@ -54,21 +36,25 @@ export function UserProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const saveFirstName = useCallback(async (firstName: string) => {
-    const res = await authedFetch("/users/me", {
+    const data = await apiJson<UserProfile>("/users/me", {
       method: "PUT",
       body: JSON.stringify({ firstName }),
     });
-    const data = await res.json();
-    setProfile((prev) => prev ? { ...prev, firstName: data.firstName } : { userSub: data.userSub, firstName: data.firstName });
+    setProfile({ userSub: data.userSub, firstName: data.firstName });
   }, []);
 
-  useEffect(() => { refreshProfile(); }, []);
+  useEffect(() => {
+    // Fetch-on-mount: the state updates happen after the request settles.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    refreshProfile();
+  }, [refreshProfile]);
 
-  return (
-    <UserContext.Provider value={{ profile, loadingProfile, saveFirstName, refreshProfile }}>
-      {children}
-    </UserContext.Provider>
+  const value = useMemo(
+    () => ({ profile, loadingProfile, saveFirstName, refreshProfile }),
+    [profile, loadingProfile, saveFirstName, refreshProfile]
   );
+
+  return <UserContext.Provider value={value}>{children}</UserContext.Provider>;
 }
 
 export function useUser() {

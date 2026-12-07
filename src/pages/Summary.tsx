@@ -22,6 +22,9 @@ import { exportTripCsv } from "../api/trips";
 import { deleteExpense, type Expense } from "../api/expenses";
 import ExpenseEditDialog from "../components/ExpenseEditDialog";
 import { SummarySkeleton } from "../components/PageSkeletons";
+import { DEFAULT_CATEGORIES } from "../utils/tripDefaults";
+import { resolveTripPeople } from "../utils/people";
+import { errorMessage } from "../utils/errors";
 
 function formatMoney(cents: number) {
   return (cents / 100).toLocaleString(undefined, { style: "currency", currency: "USD" });
@@ -117,20 +120,38 @@ export default function Summary() {
     [trips, activeTripId]
   );
   const settings = activeTripId ? getSettings(activeTripId) : null;
-  const expenses = (activeTripId && cacheGetExpenses(activeTripId)) || [];
+  const cachedExpenses = activeTripId ? cacheGetExpenses(activeTripId) : null;
+  const expenses = useMemo(() => cachedExpenses ?? [], [cachedExpenses]);
   // Loading only blocks UI when we genuinely have no cached data yet.
-  const hasCached = activeTripId ? cacheGetExpenses(activeTripId) !== null : false;
+  const hasCached = cachedExpenses !== null;
+  const people = useMemo(() => resolveTripPeople(settings), [settings]);
+  const categories = settings?.categories?.length ? settings.categories : DEFAULT_CATEGORIES;
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
   const loading = !!activeTripId && !hasCached && expensesLoading(activeTripId);
 
   useEffect(() => {
     if (loadingTrips) return;
-    if (!activeTripId) { setError(""); return; }
-    setError("");
-    loadExpenses(activeTripId).catch((e: any) =>
-      setError(e?.message ?? "Failed to load expenses")
+    if (!activeTripId) return;
+    loadExpenses(activeTripId).then(
+      () => setError(""),
+      (e) => setError(errorMessage(e, "Failed to load expenses"))
     );
     loadSettings(activeTripId);
-  }, [activeTripId, loadingTrips]);
+  }, [activeTripId, loadingTrips, loadExpenses, loadSettings]);
+
+  const handleExport = async () => {
+    if (!activeTripId) return;
+    setExporting(true);
+    setExportError("");
+    try {
+      await exportTripCsv(activeTripId, activeTripName);
+    } catch (e) {
+      setExportError(errorMessage(e, "Failed to export expenses."));
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const { totalCents, categoryTotals, recentExpenses, timelineData } = useMemo(() => {
     const total = expenses.reduce((s, e) => s + (e.costCents ?? 0), 0);
@@ -164,8 +185,8 @@ export default function Summary() {
       await deleteExpense(deleteTarget.expenseId, deleteTarget.tripId);
       removeExpenseLocal(deleteTarget.tripId, deleteTarget.expenseId);
       setDeleteTarget(null);
-    } catch (e: any) {
-      setDeleteError(e?.message ?? "Failed to delete.");
+    } catch (e) {
+      setDeleteError(errorMessage(e, "Failed to delete."));
     } finally {
       setDeleting(false);
     }
@@ -190,13 +211,16 @@ export default function Summary() {
         {/* Header */}
         <Stack direction="row" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap={1}>
           <Typography variant="h5" fontWeight={800}>Summary — {activeTripName}</Typography>
-          <Button variant="outlined" size="small" disabled={!activeTripId || loadingTrips || loading}
-            onClick={() => activeTripId && exportTripCsv(activeTripId, activeTripName)}>
-            Export CSV
+          <Button variant="outlined" size="small" disabled={!activeTripId || loadingTrips || loading || exporting}
+            onClick={handleExport}>
+            {exporting ? "Exporting…" : "Export CSV"}
           </Button>
         </Stack>
 
         {error && <Alert severity="error">{error}</Alert>}
+        {exportError && (
+          <Alert severity="error" onClose={() => setExportError("")}>{exportError}</Alert>
+        )}
         {(loadingTrips || loading) && <SummarySkeleton />}
         {!loadingTrips && !loading && !error && expenses.length === 0 && (
           <Alert severity="info">No expenses yet. Add one on the <b>Add Expense</b> page.</Alert>
@@ -401,8 +425,8 @@ export default function Summary() {
         open={editOpen}
         onClose={() => setEditOpen(false)}
         onSaved={handleSaved}
-        people={settings?.people ?? []}
-        categories={settings?.categories ?? []}
+        people={people}
+        categories={categories}
       />
 
       <Dialog open={!!deleteTarget} onClose={deleting ? undefined : () => setDeleteTarget(null)} maxWidth="xs" fullWidth>

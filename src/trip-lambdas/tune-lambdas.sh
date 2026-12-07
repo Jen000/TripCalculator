@@ -9,32 +9,12 @@
 #
 # Usage: ./tune-lambdas.sh
 
-set -e
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./functions.sh
 
-REGION="us-east-1"
 MEMORY_MB=1024
 ARCH="arm64"
-
-FUNCTIONS=(
-  "trip-put-trip"
-  "get-trip"
-  "post-trip"
-  "delete-trip"
-  "trip-get-settings"
-  "put-trip-settings"
-  "post-trip-member"
-  "delete-trip-member"
-  "exportTripCSV"
-  "get-expenses"
-  "post-expense"
-  "put-expense"
-  "delete-expense"
-  "get-payments"
-  "post-payment"
-  "delete-payment"
-  "get-me"
-  "put-me"
-)
 
 for FN in "${FUNCTIONS[@]}"; do
   echo "🔧 Tuning $FN (memory=$MEMORY_MB MB, arch=$ARCH)..."

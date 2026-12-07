@@ -1,32 +1,32 @@
-import { QueryCommand } from "@aws-sdk/lib-dynamodb";
-import { ddb } from "./db.js";
+import { queryAll } from "./db.js";
 import { response } from "./response.js";
 import { getUserSub } from "./auth.js";
+import { HttpError, withErrorHandling } from "./http.js";
+import { requireTripAccess } from "./access.js";
 
 const TABLE_NAME = process.env.PAYMENTS_TABLE;
+const TRIP_INDEX = process.env.PAYMENTS_TRIP_INDEX || "tripId-index";
 
-export const handler = async (event) => {
-  try {
-    const userSub = getUserSub(event);
-    if (!userSub) return response(401, { message: "Unauthorized" });
+export const handler = withErrorHandling("GET /trips/{tripId}/payments", async (event) => {
+  if (!TABLE_NAME) throw new HttpError(500, "Server misconfigured");
 
-    const tripId = event.pathParameters?.tripId;
-    if (!tripId) return response(400, { message: "Missing tripId" });
+  const userSub = getUserSub(event);
+  if (!userSub) return response(401, { message: "Unauthorized" });
 
-    const result = await ddb.send(new QueryCommand({
-      TableName: TABLE_NAME,
-      IndexName: "tripId-index",
-      KeyConditionExpression: "tripId = :tripId",
-      ExpressionAttributeValues: { ":tripId": tripId },
-    }));
+  const tripId = event.pathParameters?.tripId;
+  if (!tripId) return response(400, { message: "Missing tripId" });
 
-    const payments = (result.Items ?? []).sort((a, b) =>
-      a.createdAt.localeCompare(b.createdAt)
-    );
+  await requireTripAccess(userSub, tripId);
 
-    return response(200, { payments });
-  } catch (err) {
-    console.error("GET /trips/{tripId}/payments error:", err);
-    return response(500, { message: "Internal server error" });
-  }
-};
+  const payments = await queryAll({
+    TableName: TABLE_NAME,
+    IndexName: TRIP_INDEX,
+    KeyConditionExpression: "tripId = :tripId",
+    ExpressionAttributeValues: { ":tripId": tripId },
+  });
+
+  // Oldest first
+  payments.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
+
+  return response(200, { payments });
+});

@@ -1,13 +1,16 @@
-import { GetCommand, UpdateCommand, DeleteCommand } from "@aws-sdk/lib-dynamodb";
+import { UpdateCommand, DeleteCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb } from "./db.js";
 import { response } from "./response.js";
 import { getUserSub } from "./auth.js";
+import { withErrorHandling } from "./http.js";
+import { requireTripAccess } from "./access.js";
 
 const TABLE_NAME = process.env.TRIP_SETTINGS_TABLE;
 const TRIP_MEMBERSHIPS_TABLE = process.env.TRIP_MEMBERSHIPS_TABLE;
 
-export const handler = async (event) => {
-  try {
+export const handler = withErrorHandling(
+  "DELETE /trips/{tripId}/members/{userId}",
+  async (event) => {
     const userSub = getUserSub(event);
     if (!userSub) return response(401, { message: "Unauthorized" });
 
@@ -15,15 +18,14 @@ export const handler = async (event) => {
     const targetUserId = event.pathParameters?.userId;
     if (!tripId || !targetUserId) return response(400, { message: "Missing tripId or userId" });
 
-    // Get current members list
-    const existing = await ddb.send(new GetCommand({
-      TableName: TABLE_NAME,
-      Key: { tripId },
-    }));
+    // The owner can remove anyone; a member can only remove themselves (leave).
+    const { role, settings } = await requireTripAccess(userSub, tripId);
+    if (role !== "owner" && targetUserId !== userSub) {
+      return response(403, { message: "Only the trip owner can remove other members." });
+    }
 
-    const members = existing.Item?.members ?? [];
+    const members = settings?.members ?? [];
     const filtered = members.filter((m) => m.userId !== targetUserId);
-
     if (filtered.length === members.length) {
       return response(404, { message: "Member not found" });
     }
@@ -42,15 +44,13 @@ export const handler = async (event) => {
           Key: { userSub: targetUserId, tripId },
         }));
       } catch (err) {
+        // Non-fatal: TripSettings.members is the source of truth. A stale row
+        // only leaves a phantom trip in that user's list — its data stays
+        // protected by the access check on every trip endpoint.
         console.error("Failed to delete TripMemberships row:", err.message);
-        // Non-fatal: TripSettings.members is the source of truth. Stale row
-        // will only cause that user to see a phantom trip until cleanup.
       }
     }
 
     return response(200, { message: "Member removed" });
-  } catch (err) {
-    console.error("DELETE /trips/{tripId}/members/{userId} error:", err);
-    return response(500, { message: "Internal server error" });
   }
-};
+);

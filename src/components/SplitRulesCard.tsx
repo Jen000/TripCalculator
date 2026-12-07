@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { errorMessage } from "../utils/errors";
 import {
   Accordion, AccordionDetails, AccordionSummary,
   Alert, Box, Button, Card, CardContent, CircularProgress,
@@ -175,8 +176,8 @@ export default function SplitRulesCard({ people, categories, splitRules, onSave 
         })),
       });
       setMsg({ type: "success", text: "Split rules saved." });
-    } catch (e: any) {
-      setMsg({ type: "error", text: e?.message ?? "Failed to save." });
+    } catch (e) {
+      setMsg({ type: "error", text: errorMessage(e, "Failed to save.") });
     } finally {
       setSaving(false);
     }
@@ -269,7 +270,9 @@ export default function SplitRulesCard({ people, categories, splitRules, onSave 
                       </Stack>
                       {custom && (
                         <Tooltip title="Reset to default template">
+                          {/* AccordionSummary renders a <button>; a nested <button> is invalid HTML. */}
                           <IconButton
+                            component="span"
                             size="small"
                             onClick={(e) => {
                               e.stopPropagation();

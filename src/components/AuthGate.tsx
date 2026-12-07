@@ -49,8 +49,9 @@ function clearUserScopedCaches() {
   for (const k of USER_SCOPED_SESSION_KEYS) sessionStorage.removeItem(k);
 }
 
-function normalizeError(err: any): string {
-  const msg = String(err?.message ?? err ?? "").toLowerCase();
+function normalizeError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  const msg = raw.toLowerCase();
   if (msg.includes("incorrect username or password") || msg.includes("not authorized"))
     return "Incorrect username or password.";
   if (msg.includes("user does not exist"))
@@ -61,7 +62,7 @@ function normalizeError(err: any): string {
     return "That code is invalid or expired. Please try again.";
   if (msg.includes("attempt limit exceeded"))
     return "Too many attempts. Please wait a few minutes and try again.";
-  return err?.message ?? "Something went wrong. Please try again.";
+  return raw || "Something went wrong. Please try again.";
 }
 
 export default function AuthGate({ children }: Props) {
@@ -90,7 +91,7 @@ export default function AuthGate({ children }: Props) {
       .then((u) => setUser(u))
       .catch(() => setFlow("signIn"));
 
-    const unsub = Hub.listen("auth", ({ payload }: any) => {
+    const unsub = Hub.listen("auth", ({ payload }) => {
       if (payload.event === "signedIn") {
         getCurrentUser().then((u) => setUser(u)).catch(() => {});
       } else if (payload.event === "signedOut") {
@@ -143,7 +144,7 @@ export default function AuthGate({ children }: Props) {
       } else {
         setError(`Unexpected sign-in step: ${step}. Please contact the app owner.`);
       }
-    } catch (err: any) {
+    } catch (err) {
       setError(normalizeError(err));
     } finally {
       setBusy(false);
@@ -160,7 +161,7 @@ export default function AuthGate({ children }: Props) {
       if (result.nextStep.signInStep === "DONE") {
         setUser(await getCurrentUser());
       }
-    } catch (err: any) {
+    } catch (err) {
       setError(normalizeError(err));
     } finally {
       setBusy(false);
@@ -177,7 +178,7 @@ export default function AuthGate({ children }: Props) {
       setForgotEmail("");
       setFlow("confirmReset");
       setSuccess("A reset code was sent to your email address.");
-    } catch (err: any) {
+    } catch (err) {
       setError(normalizeError(err));
     } finally {
       setBusy(false);
@@ -201,7 +202,7 @@ export default function AuthGate({ children }: Props) {
       setConfirmPassword("");
       setFlow("signIn");
       setSuccess("Password reset! You can now sign in with your new password.");
-    } catch (err: any) {
+    } catch (err) {
       setError(normalizeError(err));
     } finally {
       setBusy(false);
