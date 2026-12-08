@@ -240,7 +240,7 @@ HTTP API with its JWT authorizer). Run it once, from CloudShell, before `deploy.
 cd src/trip-lambdas
 ./create-receipt-infra.sh --dry-run   # preview
 ./create-receipt-infra.sh
-./deploy.sh put-expense scan-receipt splits
+./deploy.sh post-expense put-expense scan-receipt splits
 ```
 
 Make sure the API's CORS settings allow `PUT` and `DELETE`. Textract charges about one cent
