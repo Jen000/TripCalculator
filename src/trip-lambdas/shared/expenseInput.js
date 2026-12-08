@@ -1,4 +1,5 @@
 import { HttpError, requireString } from "./http.js";
+import { parseReceiptItems, parseShares } from "./splitInput.js";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -26,11 +27,15 @@ export function parseExpenseFields(body) {
     throw new HttpError(400, "Invalid cost");
   }
 
-  return {
-    date,
-    description,
-    whoPaid,
-    category,
-    costCents: Math.round(costNumber * 100),
-  };
+  const costCents = Math.round(costNumber * 100);
+  const fields = { date, description, whoPaid, category, costCents };
+
+  // Optional itemized split (from a scanned receipt). When present, Settle Up
+  // uses these exact amounts instead of the trip's split rules.
+  if (body.shares != null) {
+    fields.shares = parseShares(body.shares, costCents);
+    if (body.receiptItems != null) fields.receiptItems = parseReceiptItems(body.receiptItems);
+  }
+
+  return fields;
 }

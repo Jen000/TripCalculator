@@ -36,6 +36,7 @@ import DarkModeOutlinedIcon from "@mui/icons-material/DarkModeOutlined";
 import LightModeOutlinedIcon from "@mui/icons-material/LightModeOutlined";
 import BalanceOutlinedIcon from "@mui/icons-material/BalanceOutlined";
 import TuneOutlinedIcon from "@mui/icons-material/TuneOutlined";
+import ReceiptLongOutlinedIcon from "@mui/icons-material/ReceiptLongOutlined";
 
 type Props = {
   children: ReactNode;
@@ -249,12 +250,13 @@ export default function Layout({ children, onLogout, user, mode, onToggleMode }:
               { path: "/", label: "Summary", icon: <DescriptionOutlinedIcon /> },
               { path: "/expenses", label: "Add Expense", icon: <AddCircleOutlineIcon /> },
               { path: "/settle-up", label: "Settle Up", icon: <BalanceOutlinedIcon /> },
+              { path: "/splits", label: "Split a Receipt", icon: <ReceiptLongOutlinedIcon /> },
               { path: "/trip-settings", label: "Trip Settings", icon: <TuneOutlinedIcon /> },
               { path: "/settings", label: "Account Settings", icon: <SettingsOutlinedIcon /> },
             ].map(({ path, label, icon }) => (
               <ListItemButton
                 key={path}
-                selected={location.pathname === path}
+                selected={path === "/splits" ? location.pathname.startsWith("/splits") : location.pathname === path}
                 onClick={() => go(path)}
                 sx={{
                   borderRadius: 2, mb: 0.5,
@@ -294,7 +296,7 @@ export default function Layout({ children, onLogout, user, mode, onToggleMode }:
       <ScrollToTop />
 
       <Container
-        maxWidth={["/", "/settle-up", "/trip-settings"].includes(location.pathname) ? "xl" : "sm"}
+        maxWidth={["/", "/settle-up", "/trip-settings"].includes(location.pathname) ? "xl" : location.pathname.startsWith("/splits") ? "md" : "sm"}
         sx={{ mt: 2, pb: 4, px: { xs: 1.5, sm: 2, md: ["/", "/settle-up", "/trip-settings"].includes(location.pathname) ? 4 : 2 } }}
       >
         <ProfileReminderBanner />

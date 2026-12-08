@@ -60,6 +60,9 @@ function EditForm({
     onClose();
   };
 
+  const isItemized = !!expense.shares?.length;
+  const keepsItemized = isItemized && Math.round(Number(cost) * 100) === expense.costCents;
+
   const handleSave = async () => {
     setError(null);
 
@@ -77,6 +80,8 @@ function EditForm({
         whoPaid: whoPaid.trim(),
         category,
         cost: costNumber,
+        // An itemized split only stays valid while the total is unchanged
+        ...(keepsItemized ? { shares: expense.shares, receiptItems: expense.receiptItems } : {}),
       });
       onSaved(result.expense);
       onClose();
@@ -152,6 +157,11 @@ function EditForm({
             slotProps={{ htmlInput: { min: 0, step: "0.01" } }}
             fullWidth
             disabled={saving}
+            helperText={isItemized
+              ? keepsItemized
+                ? "Split by receipt items. Changing the cost switches it back to the trip's split rules."
+                : "The cost changed, so the receipt-item split will be removed and the trip's split rules used."
+              : undefined}
           />
         </Stack>
       </DialogContent>

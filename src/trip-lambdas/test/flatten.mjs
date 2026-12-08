@@ -11,7 +11,7 @@ export const flatDir = join(root, ".test-build");
 export function flatten() {
   rmSync(flatDir, { recursive: true, force: true });
   mkdirSync(flatDir, { recursive: true });
-  for (const dir of ["shared", "trips", "expenses", "payments", "users"]) {
+  for (const dir of ["shared", "trips", "expenses", "payments", "users", "receipts", "splits"]) {
     for (const file of readdirSync(join(root, dir))) {
       if (file.endsWith(".js")) cpSync(join(root, dir, file), join(flatDir, file));
     }

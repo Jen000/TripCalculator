@@ -34,21 +34,34 @@ export const handler = withErrorHandling("PUT /expenses/{expenseId}", async (eve
   try {
     // ConditionExpression: 404 instead of silently creating a ghost record.
     // ALL_NEW returns tripId/createdAt too so the client state stays complete.
+    const values = {
+      ":date": fields.date,
+      ":description": fields.description,
+      ":whoPaid": fields.whoPaid,
+      ":category": fields.category,
+      ":costCents": fields.costCents,
+      ":updatedAt": new Date().toISOString(),
+    };
+    let updateExpression = `SET #dt = :date, description = :description, whoPaid = :whoPaid,
+        category = :category, costCents = :costCents, updatedAt = :updatedAt`;
+
+    // An edit that doesn't resend the itemized split drops it: the old shares
+    // may no longer add up to the new cost.
+    if (fields.shares) {
+      updateExpression += ", shares = :shares, receiptItems = :receiptItems";
+      values[":shares"] = fields.shares;
+      values[":receiptItems"] = fields.receiptItems ?? [];
+    } else {
+      updateExpression += " REMOVE shares, receiptItems";
+    }
+
     const result = await ddb.send(new UpdateCommand({
       TableName: TABLE_NAME,
       Key: key,
       ConditionExpression: "attribute_exists(expenseId)",
-      UpdateExpression: `SET #dt = :date, description = :description, whoPaid = :whoPaid,
-        category = :category, costCents = :costCents, updatedAt = :updatedAt`,
+      UpdateExpression: updateExpression,
       ExpressionAttributeNames: { "#dt": "date" },
-      ExpressionAttributeValues: {
-        ":date": fields.date,
-        ":description": fields.description,
-        ":whoPaid": fields.whoPaid,
-        ":category": fields.category,
-        ":costCents": fields.costCents,
-        ":updatedAt": new Date().toISOString(),
-      },
+      ExpressionAttributeValues: values,
       ReturnValues: "ALL_NEW",
     }));
 

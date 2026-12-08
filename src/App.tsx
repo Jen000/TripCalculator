@@ -21,6 +21,8 @@ const Settings = lazy(() => import("./pages/Settings"));
 const AllExpenses = lazy(() => import("./pages/AllExpenses"));
 const TripSettingsPage = lazy(() => import("./pages/TripSettings"));
 const SettleUpPage = lazy(() => import("./pages/SettleUp"));
+const SplitsPage = lazy(() => import("./pages/Splits"));
+const ReceiptSplitPage = lazy(() => import("./pages/ReceiptSplit"));
 
 function PageviewTracker() {
   const location = useLocation();
@@ -60,6 +62,9 @@ export default function App() {
                         <Route path="/trip-settings" element={<TripSettingsPage />} />
                         <Route path="/settle-up" element={<SettleUpPage />} />
                         <Route path="/settings" element={<Settings />} />
+                        <Route path="/splits" element={<SplitsPage />} />
+                        <Route path="/splits/new" element={<ReceiptSplitPage />} />
+                        <Route path="/splits/:splitId" element={<ReceiptSplitPage />} />
                         <Route path="*" element={<Navigate to="/" replace />} />
                       </Routes>
                       </Suspense>

@@ -54,6 +54,11 @@ function computeSettleUp(expenses: Expense[], payments: Payment[], splitRules?: 
   for (const e of expenses) {
     const key = resolve((e.whoPaid || "Unknown").trim());
     paidMap.set(key, (paidMap.get(key) ?? 0) + (e.costCents ?? 0));
+    // People on an itemized receipt count as members even if they paid nothing
+    for (const s of e.shares ?? []) {
+      const name = resolve(s.name.trim());
+      if (!paidMap.has(name)) paidMap.set(name, 0);
+    }
   }
 
   const people = Array.from(paidMap.keys());
@@ -66,6 +71,14 @@ function computeSettleUp(expenses: Expense[], payments: Payment[], splitRules?: 
 
   for (const e of expenses) {
     const expenseCents = e.costCents ?? 0;
+    if (e.shares && e.shares.length > 0) {
+      // Itemized receipt: each person owes exactly what was assigned to them
+      for (const s of e.shares) {
+        const name = resolve(s.name.trim());
+        shareMap.set(name, (shareMap.get(name) ?? 0) + s.cents);
+      }
+      continue;
+    }
     const categoryOverride = splitRules?.categoryOverrides?.find(
       (o) => o.category === e.category
     );

@@ -29,9 +29,7 @@ for entry in "${FUNCTION_MAP[@]}"; do
 
   echo "📦 Packaging $FUNCTION_NAME ($HANDLER_FILE)..."
 
-  # Each zip is flat (-j): the handler plus every shared module, which is why
-  # handlers import "./db.js" rather than "../shared/db.js".
-  zip -j "$ZIP_PATH" "$HANDLER_FILE" shared/*.js package.json > /dev/null
+  package_function "$HANDLER_FILE" "$ZIP_PATH"
 
   echo "🚀 Deploying $FUNCTION_NAME..."
   aws lambda update-function-code \

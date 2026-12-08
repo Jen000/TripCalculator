@@ -48,7 +48,7 @@ get_env() { # <function> -> JSON object of its environment variables
 # ── Discover the shared table names ──────────────────────────────────────────
 echo "🔎 Reading current configuration..."
 declare -a ENVS=()
-for FN in "${FUNCTIONS[@]}"; do
+for FN in "${TRIP_FUNCTIONS[@]}"; do
   ENVS+=("$(get_env "$FN")")
 done
 
@@ -77,8 +77,8 @@ echo "   Shared variables: $SHARED"
 echo ""
 
 # ── Runtime + environment ────────────────────────────────────────────────────
-for i in "${!FUNCTIONS[@]}"; do
-  FN="${FUNCTIONS[$i]}"
+for i in "${!TRIP_FUNCTIONS[@]}"; do
+  FN="${TRIP_FUNCTIONS[$i]}"
   # Existing values win, so a per-function override is never clobbered.
   MERGED=$(jq -c -n --argjson shared "$SHARED" --argjson current "${ENVS[$i]}" '$shared + $current')
 
@@ -128,7 +128,7 @@ if $GRANT_IAM; then
     Resource: $res
   }]' <<<"$READ_POLICY")
 
-  for FN in "${FUNCTIONS[@]}"; do
+  for FN in "${TRIP_FUNCTIONS[@]}"; do
     ROLE_ARN=$(aws lambda get-function-configuration \
       --function-name "$FN" --region "$REGION" --query 'Role' --output text)
     ROLE_NAME="${ROLE_ARN##*/}"
